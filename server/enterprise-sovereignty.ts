@@ -1,5 +1,7 @@
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID, scryptSync } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts";
 import { getEnterpriseBrainStore } from "./enterprise-brain.ts";
@@ -114,6 +116,96 @@ function decryptWithKey(token: string, key: Buffer, expectedPrefix: string): str
   const decipher = createDecipheriv("aes-256-gcm", key, iv);
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(data), decipher.final()]).toString("utf8");
+}
+
+
+function toPdfAscii(input: string): string {
+  return input
+    .replace(/[đ]/g, "d")
+    .replace(/[Đ]/g, "D")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\x20-\x7e]/g, "?");
+}
+
+function escapePdfText(input: string): string {
+  return toPdfAscii(input).replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+}
+
+function wrapLines(lines: string[], maxChars = 88): string[] {
+  const out: string[] = [];
+  for (const raw of lines) {
+    const clean = toPdfAscii(raw);
+    if (clean.length <= maxChars) {
+      out.push(clean);
+      continue;
+    }
+    let rest = clean;
+    while (rest.length > maxChars) {
+      let cut = rest.lastIndexOf(" ", maxChars);
+      if (cut < 20) cut = maxChars;
+      out.push(rest.slice(0, cut));
+      rest = rest.slice(cut).trimStart();
+    }
+    if (rest.length > 0) out.push(rest);
+  }
+  return out;
+}
+
+function buildPdfFromLines(rawLines: string[]): Buffer {
+  const lines = wrapLines(rawLines, 88);
+  const linesPerPage = 46;
+  const pages: string[][] = [];
+  for (let i = 0; i < lines.length; i += linesPerPage) {
+    pages.push(lines.slice(i, i + linesPerPage));
+  }
+  if (pages.length === 0) pages.push(["RAI2 Enterprise Sovereign Export"]);
+
+  // Object layout:
+  // 1: Catalog, 2: Pages, 3: Font (Helvetica), then per page: contentObj, pageObj
+  const objects: string[] = [];
+  objects.push("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj");
+
+  const pageRefs: string[] = [];
+  const baseObjId = 4;
+  for (let p = 0; p < pages.length; p++) {
+    const pageObjId = baseObjId + p * 2 + 1;
+    pageRefs.push(`${pageObjId} 0 R`);
+  }
+  objects.push(`2 0 obj\n<< /Type /Pages /Kids [${pageRefs.join(" ")}] /Count ${pages.length} >>\nendobj`);
+  objects.push("3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj");
+
+  for (let p = 0; p < pages.length; p++) {
+    const contentObjId = baseObjId + p * 2;
+    const pageObjId = contentObjId + 1;
+    const ops: string[] = ["BT", "/F1 10 Tf", "48 756 Td", "14 TL"];
+    for (let idx = 0; idx < pages[p].length; idx++) {
+      const escaped = escapePdfText(pages[p][idx]);
+      ops.push(idx === 0 ? `(${escaped}) Tj` : `T* (${escaped}) Tj`);
+    }
+    ops.push("ET");
+    const streamStr = ops.join("\n");
+    const streamLen = Buffer.byteLength(streamStr, "latin1");
+    objects.push(`${contentObjId} 0 obj\n<< /Length ${streamLen} >>\nstream\n${streamStr}\nendstream\nendobj`);
+    objects.push(
+      `${pageObjId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentObjId} 0 R >>\nendobj`
+    );
+  }
+
+  let body = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets.push(Buffer.byteLength(body, "latin1"));
+    body += obj + "\n";
+  }
+  const xrefOffset = Buffer.byteLength(body, "latin1");
+  body += `xref\n0 ${objects.length + 1}\n`;
+  body += "0000000000 65535 f \n";
+  for (let i = 1; i < offsets.length; i++) {
+    body += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  return Buffer.from(body, "latin1");
 }
 
 export class EnterpriseSovereigntyManager {
@@ -515,6 +607,82 @@ export class EnterpriseSovereigntyManager {
         ciphertext,
       },
     };
+  }
+
+
+  public buildPdfExportBuffer(tenantId = "default", actor = "admin"): Buffer {
+    const bundle = this.buildOpenExportBundle(tenantId, actor);
+    const lines = bundle.markdownBundle
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^#+\s*/, "").replace(/\*\*/g, ""));
+    return buildPdfFromLines(lines);
+  }
+
+  public buildSqliteExportBuffer(tenantId = "default", actor = "admin"): Buffer {
+    const bundle = this.buildOpenExportBundle(tenantId, actor);
+    const gov = getEnterpriseGovernanceStore().getState();
+    const brain = getEnterpriseBrainStore().getState();
+    const team = getEnterpriseTeamOrchestrator().getState();
+    const auditTrail = getEnterpriseGovernanceStore().queryAuditTrail({ limit: 500 });
+    const tmpPath = join(tmpdir(), `rai2-sovereign-${randomUUID()}.sqlite`);
+
+    const db = new DatabaseSync(tmpPath);
+    try {
+      db.exec(`
+        CREATE TABLE export_metadata (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE employees (email TEXT PRIMARY KEY, name TEXT, role TEXT, zone TEXT, max_data_tier TEXT, status TEXT);
+        CREATE TABLE decisions (id TEXT PRIMARY KEY, title TEXT, summary TEXT, status TEXT, effective_from TEXT, scope_zone TEXT, approved_by TEXT);
+        CREATE TABLE knowledge (id TEXT PRIMARY KEY, title TEXT, kind TEXT, content TEXT, status TEXT, scope_zone TEXT, usage_count INTEGER);
+        CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT, scope_zone TEXT, steps_json TEXT);
+        CREATE TABLE work_items (id TEXT PRIMARY KEY, title TEXT, zone TEXT, status TEXT, progress_pct INTEGER, assigned_bot_name TEXT);
+        CREATE TABLE audit_records (id TEXT PRIMARY KEY, actor TEXT, action TEXT, timestamp TEXT, payload_json TEXT);
+      `);
+
+      const insertMeta = db.prepare("INSERT INTO export_metadata (key, value) VALUES (?, ?)");
+      insertMeta.run("schema", String((bundle.jsonBundle as Record<string, unknown>).schema ?? "rai2-enterprise-open-export-v1"));
+      insertMeta.run("tenantId", tenantId);
+      insertMeta.run("exportedBy", actor);
+      insertMeta.run("exportedAt", String((bundle.jsonBundle as Record<string, unknown>).exportedAt ?? new Date().toISOString()));
+      insertMeta.run("keyVersion", String(bundle.encryptedBackupPackage.keyVersion));
+
+      const insertEmp = db.prepare("INSERT INTO employees (email, name, role, zone, max_data_tier, status) VALUES (?, ?, ?, ?, ?, ?)");
+      for (const e of Object.values(gov.employees)) {
+        insertEmp.run(e.email, e.name, e.role, e.zone || "all", e.maxDataTier, e.status);
+      }
+
+      const insertDec = db.prepare("INSERT INTO decisions (id, title, summary, status, effective_from, scope_zone, approved_by) VALUES (?, ?, ?, ?, ?, ?, ?)");
+      for (const d of Object.values(brain.decisions)) {
+        insertDec.run(d.id, d.title, d.summary, d.status, d.effectiveFrom, d.scopeZone, d.approvedBy ?? "");
+      }
+
+      const insertKnow = db.prepare("INSERT INTO knowledge (id, title, kind, content, status, scope_zone, usage_count) VALUES (?, ?, ?, ?, ?, ?, ?)");
+      for (const k of Object.values(brain.knowledge)) {
+        insertKnow.run(k.id, k.title, k.kind, k.content, k.status, k.scopeZone, k.usageCount);
+      }
+
+      const insertWf = db.prepare("INSERT INTO workflows (id, name, scope_zone, steps_json) VALUES (?, ?, ?, ?)");
+      for (const w of Object.values(team.workflows)) {
+        insertWf.run(w.id, w.name, w.scopeZone, JSON.stringify(w.steps));
+      }
+
+      const insertWork = db.prepare("INSERT INTO work_items (id, title, zone, status, progress_pct, assigned_bot_name) VALUES (?, ?, ?, ?, ?, ?)");
+      for (const t of Object.values(team.workItems)) {
+        insertWork.run(t.id, t.title, t.zone, t.status, t.progressPct, t.assignedBotName);
+      }
+
+      const insertAudit = db.prepare("INSERT INTO audit_records (id, actor, action, timestamp, payload_json) VALUES (?, ?, ?, ?, ?)");
+      for (const a of auditTrail.records) {
+        insertAudit.run(a.id, a.actor, a.action, a.timestamp, JSON.stringify(a));
+      }
+      db.close();
+      return readFileSync(tmpPath);
+    } finally {
+      try {
+        if (existsSync(tmpPath)) unlinkSync(tmpPath);
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
   }
 
   public decryptBackupBundle(

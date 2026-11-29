@@ -55,8 +55,8 @@ interface CeoConsoleSnap {
   };
 }
 
-function triggerDownload(filename: string, content: string, mime: string) {
-  const blob = new Blob([content], { type: mime });
+function triggerDownload(filename: string, content: BlobPart, mime: string) {
+  const blob = content instanceof Blob ? content : new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -189,18 +189,31 @@ export function EnterpriseCeoConsolePanel() {
     }
   };
 
-  const handleExport = async (format: "json" | "markdown" | "csv" | "encrypted") => {
+  const handleExport = async (format: "json" | "markdown" | "csv" | "pdf" | "sqlite" | "encrypted") => {
     setBusy(true);
     setMsg(null);
     setErr(null);
     try {
       const resp = await fetch(`/api/enterprise/sovereignty/export?format=${format}`);
-      const data = (await resp.json()) as { content?: string; bundle?: unknown; package?: unknown; error?: string };
       if (!resp.ok) {
-        setErr(data.error || "Không thể xuất dữ liệu.");
+        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
+        setErr(errData.error || "Không thể xuất dữ liệu.");
         return;
       }
       const dateStr = new Date().toISOString().slice(0, 10);
+      if (format === "pdf") {
+        const blob = await resp.blob();
+        triggerDownload(`rai2-sovereign-export-${dateStr}.pdf`, blob, "application/pdf");
+        setMsg("Đã xuất gói dữ liệu chủ quyền (PDF).");
+        return;
+      }
+      if (format === "sqlite") {
+        const blob = await resp.blob();
+        triggerDownload(`rai2-sovereign-export-${dateStr}.sqlite`, blob, "application/vnd.sqlite3");
+        setMsg("Đã xuất gói dữ liệu chủ quyền (SQLite).");
+        return;
+      }
+      const data = (await resp.json()) as { content?: string; bundle?: unknown; package?: unknown; error?: string };
       if (format === "markdown" && data.content) {
         triggerDownload(`rai2-sovereign-export-${dateStr}.md`, data.content, "text/markdown");
       } else if (format === "csv" && data.content) {
@@ -338,6 +351,12 @@ export function EnterpriseCeoConsolePanel() {
               </button>
               <button type="button" disabled={busy} onClick={() => void handleExport("csv")} className="inline-flex items-center gap-1.5 rounded-lg bg-raised px-3 py-1.5 font-medium text-ink hover:bg-control">
                 <Download size={13} /> Tải Bảng Excel (.csv)
+              </button>
+              <button type="button" disabled={busy} onClick={() => void handleExport("pdf")} className="inline-flex items-center gap-1.5 rounded-lg bg-raised px-3 py-1.5 font-medium text-ink hover:bg-control">
+                <Download size={13} /> Tải Báo cáo (.pdf)
+              </button>
+              <button type="button" disabled={busy} onClick={() => void handleExport("sqlite")} className="inline-flex items-center gap-1.5 rounded-lg bg-raised px-3 py-1.5 font-medium text-ink hover:bg-control">
+                <Download size={13} /> Tải Cơ sở dữ liệu (.sqlite)
               </button>
               <button type="button" disabled={busy} onClick={() => void handleExport("encrypted")} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/15 px-3 py-1.5 font-medium text-emerald-600 hover:bg-emerald-500/25">
                 <Lock size={13} /> Tải File Sao lưu Mã hóa (.rai2enc.json)

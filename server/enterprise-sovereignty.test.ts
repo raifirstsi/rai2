@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -82,5 +83,43 @@ describe("Enterprise Phase 5: Envelope Encryption, Key Rotation, Open Export & C
     const decrypted = mgr.decryptBackupBundle(exp.encryptedBackupPackage, "ceo@co.vn");
     expect(decrypted?.schema).toBe("rai2-enterprise-open-export-v1");
     expect(mgr.decryptBackupBundle(tampered, "ceo@co.vn")).toBeNull();
+  });
+
+  it("exports valid PDF and SQLite open-format bundles", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-sov-pdf-sql-"));
+    dirs.push(dir);
+    const mgr = new EnterpriseSovereigntyManager(dir);
+    const pdfBuf = mgr.buildPdfExportBuffer("acme", "ceo@acme.vn");
+    const pdfStr = pdfBuf.toString("latin1");
+    expect(pdfStr.startsWith("%PDF-1.4")).toBe(true);
+    expect(pdfStr.trimEnd().endsWith("%%EOF")).toBe(true);
+    expect(pdfStr).toContain("HO SO XUAT DU LIEU CHU QUYEN DOANH NGHIEP");
+
+    const sqliteBuf = mgr.buildSqliteExportBuffer("acme", "ceo@acme.vn");
+    expect(sqliteBuf.subarray(0, 15).toString("latin1")).toBe("SQLite format 3");
+
+    const checkDbPath = join(dir, "verify.sqlite");
+    writeFileSync(checkDbPath, sqliteBuf);
+    const db = new DatabaseSync(checkDbPath);
+    try {
+      const tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+        .all()
+        .map((r: { name: string }) => r.name);
+      expect(tables).toEqual([
+        "audit_records",
+        "decisions",
+        "employees",
+        "export_metadata",
+        "knowledge",
+        "work_items",
+        "workflows",
+      ]);
+      const tenantRow = db.prepare("SELECT value FROM export_metadata WHERE key = 'tenantId'").get() as { value: string };
+      expect(tenantRow.value).toBe("acme");
+    } finally {
+      db.close();
+      unlinkSync(checkDbPath);
+    }
   });
 });

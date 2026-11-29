@@ -1312,7 +1312,24 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       const tenantId = url.searchParams.get("tenantId") || "default";
       const format = url.searchParams.get("format") || "json";
       const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
-      const bundle = getEnterpriseSovereigntyManager().buildOpenExportBundle(tenantId, actor);
+      const mgr = getEnterpriseSovereigntyManager();
+      if (format === "pdf") {
+        const pdfBuf = mgr.buildPdfExportBuffer(tenantId, actor);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/pdf");
+        res.setHeader("Content-Disposition", 'attachment; filename="rai2-sovereign-export.pdf"');
+        res.end(pdfBuf);
+        return;
+      }
+      if (format === "sqlite") {
+        const sqliteBuf = mgr.buildSqliteExportBuffer(tenantId, actor);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/vnd.sqlite3");
+        res.setHeader("Content-Disposition", 'attachment; filename="rai2-sovereign-export.sqlite"');
+        res.end(sqliteBuf);
+        return;
+      }
+      const bundle = mgr.buildOpenExportBundle(tenantId, actor);
       if (format === "markdown") {
         return json(res, 200, { format: "markdown", content: bundle.markdownBundle });
       }
