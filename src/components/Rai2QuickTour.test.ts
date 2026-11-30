@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { ENTERPRISE_TOUR_STEPS, QUICK_TOUR_STEPS, selectEnterpriseTourTab, toggleRai2QuickTour } from "./Rai2QuickTour";
 
 describe("Rai2QuickTour", () => {
-  it("provides 5 basic and 6 enterprise non-technical Vietnamese/English steps", () => {
+  it("provides 5 basic and 8 enterprise non-technical Vietnamese/English steps", () => {
     expect(QUICK_TOUR_STEPS).toHaveLength(5);
-    expect(ENTERPRISE_TOUR_STEPS).toHaveLength(6);
+    expect(ENTERPRISE_TOUR_STEPS).toHaveLength(8);
     for (const step of [...QUICK_TOUR_STEPS, ...ENTERPRISE_TOUR_STEPS]) {
       expect(step.titleVi.length).toBeGreaterThan(5);
       expect(step.descVi.length).toBeGreaterThan(15);
@@ -14,9 +14,11 @@ describe("Rai2QuickTour", () => {
     expect(ENTERPRISE_TOUR_STEPS.map((s) => s.enterpriseTab)).toEqual([
       "ceo",
       "governance",
+      "governance",
       "brain",
       "team",
       "omnichannel",
+      "ceo",
       "ceo",
     ]);
   });
