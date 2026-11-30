@@ -72,6 +72,11 @@ export function createZaloRoutes(deps: ZaloRouteDeps = {}): RouteHandler {
         if (!safeSecretEqual(oaCfg.webhookSecret, provided)) {
           return json(res, 403, { error: "invalid_zalo_webhook_secret" });
         }
+      } else {
+        const remoteAddr = req.socket?.remoteAddress;
+        if (remoteAddr && !isLoopbackAddr(remoteAddr)) {
+          return json(res, 403, { error: "zalo_oa_loopback_or_secret_required" });
+        }
       }
       const rawBody = await readBody(req, 1_048_576);
       if (rawBody && typeof rawBody === "object") {

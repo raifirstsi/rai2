@@ -459,6 +459,58 @@ export function applyEnterpriseInboundDlp(promptText: string, actor = "user"): D
 /**
  * Blocks turns initiated by an offboarded employee in Enterprise mode.
  */
+const CONFIDENTIAL_TOOL_RE = /(payroll|salary|secret|vault|offboard|sovereign|export|delete_employee|rotate_key)/i;
+const RESTRICTED_TOOL_RE = /(shell|bash|exec|ssh|sql|database|crm_export|admin)/i;
+
+export function checkEnterpriseToolAccess(input: {
+  actorIdentifier?: string;
+  toolName: string;
+  toolArgsText?: string;
+}): { allowed: boolean; reason?: string; requiredTier?: DataClassificationTier } {
+  const tool = input.toolName.trim();
+  const args = (input.toolArgsText ?? "").trim();
+  const gov = getEnterpriseGovernanceStore().getState();
+  const hasEmployees = Object.keys(gov.employees).length > 0;
+  if (!hasEmployees) return { allowed: true };
+
+  const actorKey = (input.actorIdentifier ?? "").trim().toLowerCase();
+  const emp = actorKey ? (gov.employees[actorKey] ?? Object.values(gov.employees).find((e) => e.name.toLowerCase() === actorKey)) : null;
+  if (emp && emp.status !== "active") {
+    getWorkspaceAuditLedger().append("default", input.actorIdentifier || "unknown", "enterprise.tool_abac_blocked", {
+      toolName: tool,
+      reason: `employee_${emp.status}`,
+    });
+    return { allowed: false, reason: `employee_${emp.status}` };
+  }
+
+  let requiredTier: DataClassificationTier = "internal";
+  if (CONFIDENTIAL_TOOL_RE.test(tool) || CONFIDENTIAL_TOOL_RE.test(args)) {
+    requiredTier = "confidential";
+  } else if (RESTRICTED_TOOL_RE.test(tool)) {
+    requiredTier = "zone";
+  }
+
+  if (emp) {
+    const tierOrder: Record<DataClassificationTier, number> = { public: 0, internal: 1, zone: 2, confidential: 3 };
+    if (tierOrder[emp.maxDataTier] < tierOrder[requiredTier]) {
+      getWorkspaceAuditLedger().append("default", emp.email, "enterprise.tool_abac_blocked", {
+        toolName: tool,
+        actorTier: emp.maxDataTier,
+        requiredTier,
+      });
+      return { allowed: false, reason: `abac_insufficient_tier:${emp.maxDataTier}<${requiredTier}`, requiredTier };
+    }
+  } else if (requiredTier === "confidential") {
+    getWorkspaceAuditLedger().append("default", input.actorIdentifier || "anonymous", "enterprise.tool_abac_blocked", {
+      toolName: tool,
+      reason: "unverified_actor_confidential_tool",
+    });
+    return { allowed: false, reason: "unverified_actor_confidential_tool", requiredTier };
+  }
+
+  return { allowed: true, requiredTier };
+}
+
 export function checkEmployeeTurnAccess(actorIdentifier?: string): { allowed: boolean; reason?: string } {
   if (!actorIdentifier) return { allowed: true };
   const gov = getEnterpriseGovernanceStore().getState();

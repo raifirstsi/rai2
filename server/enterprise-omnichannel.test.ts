@@ -179,4 +179,13 @@ describe("Enterprise Phase 4: Omnichannel (Zalo, Telegram, WhatsApp, Discord), O
     expect(gw.claimWebhookUpdateOnce("zalo:zalo-grp-88:msg-1")).toBe(true);
     expect(gw.claimWebhookUpdateOnce("zalo:zalo-grp-88:msg-1")).toBe(false);
   });
+
+  it("rate limits excessive webhook bursts per channel bucket", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-omni-rl-"));
+    dirs.push(dir);
+    const gw = new EnterpriseOmnichannelGateway(dir);
+    expect(gw.checkWebhookRateLimit("zalo:grp-1", 2)).toBe(true);
+    expect(gw.checkWebhookRateLimit("zalo:grp-1", 2)).toBe(true);
+    expect(gw.checkWebhookRateLimit("zalo:grp-1", 2)).toBe(false);
+  });
 });

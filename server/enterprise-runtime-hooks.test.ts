@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { configureRai2Entitlement, refreshRai2Entitlement } from "./rai2-entitlement.ts";
 import { getEnterpriseStateStore } from "./enterprise-state.ts";
-import { autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection, checkServerMarginGuard } from "./enterprise-runtime-hooks.ts";
+import { autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection, checkEnterpriseToolAccess, checkServerMarginGuard } from "./enterprise-runtime-hooks.ts";
+import { getEnterpriseGovernanceStore, resetEnterpriseGovernanceStoreForTest } from "./enterprise-governance.ts";
 import { createAgenticOsRoutes } from "./routes/agentic-routes.ts";
 import { createEnterpriseStateRoutes } from "./routes/enterprise-state-routes.ts";
 import { redactSecretsInText } from "../shared/redact.ts";
@@ -303,5 +304,37 @@ describe("Enterprise Runtime Hooks (Deep Upgrades)", () => {
     });
     expect(ok.state.status).toBe(200);
     expect((ok.state.body as { text: string }).text).toContain("Bước 1 kiểm tra đơn hàng");
+  });
+
+  it("enforces runtime ABAC on sensitive tool/MCP calls via checkEnterpriseToolAccess", () => {
+    resetEnterpriseGovernanceStoreForTest();
+    const gov = getEnterpriseGovernanceStore();
+    gov.upsertEmployee({
+      email: "staff@tmv.vn",
+      name: "Nhân viên Tư vấn",
+      role: "member",
+      zone: "Zone 3",
+      maxDataTier: "internal",
+    });
+    gov.upsertEmployee({
+      email: "ceo@tmv.vn",
+      name: "Giám đốc",
+      role: "owner",
+      zone: "all",
+      maxDataTier: "confidential",
+    });
+
+    const blocked = checkEnterpriseToolAccess({
+      actorIdentifier: "staff@tmv.vn",
+      toolName: "export_payroll_db",
+    });
+    expect(blocked.allowed).toBe(false);
+
+    const allowed = checkEnterpriseToolAccess({
+      actorIdentifier: "ceo@tmv.vn",
+      toolName: "export_payroll_db",
+    });
+    expect(allowed.allowed).toBe(true);
+    resetEnterpriseGovernanceStoreForTest();
   });
 });

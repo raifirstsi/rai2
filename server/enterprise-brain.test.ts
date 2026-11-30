@@ -126,4 +126,23 @@ describe("Enterprise Phase 2 Brain: Decision Ledger, Knowledge Flywheel, Handove
     // multi-tag strip check
     expect(stripEnterpriseControlTags('Chốt xong [PULSE_RECORD: orderId=D1 revenue=1000 cost=500] và [KNOWLEDGE_PROPOSE: title="Quy trình 1" content="Nội dung 1"] [KNOWLEDGE_PROPOSE: title="Quy trình 2" content="Nội dung 2"]')).toBe("Chốt xong  và");
   });
+
+  it("records deduplicated operational_pattern proposals from memory-dream", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-brain-dream-"));
+    dirs.push(dir);
+    const store = new EnterpriseBrainStore(dir);
+    const first = store.recordDreamPatternToKnowledge({
+      title: "[CSKH] Khách hay hỏi bảng giá sau 20h",
+      content: "Tự động gửi bảng giá chuẩn kèm ưu đãi tháng 12",
+      scopeZone: "Zone 3",
+    });
+    const dup = store.recordDreamPatternToKnowledge({
+      title: "[CSKH] Khách hay hỏi bảng giá sau 20h",
+      content: "Nội dung trùng",
+      scopeZone: "Zone 3",
+    });
+    expect(first?.kind).toBe("operational_pattern");
+    expect(first?.status).toBe("proposed");
+    expect(dup).toBeNull();
+  });
 });

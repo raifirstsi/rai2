@@ -131,6 +131,9 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         return json(res, 200, { ok: true, ignored: true });
       }
       const gw = getEnterpriseOmnichannelGateway();
+      if (!gw.checkWebhookRateLimit(`tg:${chatId}`, 90)) {
+        return json(res, 429, { error: "rate_limit_exceeded" });
+      }
       const headerSecret = String(req.headers["x-telegram-bot-api-secret-token"] ?? "");
       const secCheck = gw.verifyTelegramWebhookSecret(chatId, headerSecret);
       if (!secCheck.ok) {
@@ -201,6 +204,9 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         return json(res, 200, { ok: true, ignored: true });
       }
       const gw = getEnterpriseOmnichannelGateway();
+      if (!gw.checkWebhookRateLimit(`zalo:${groupId}`, 90)) {
+        return json(res, 429, { error: "rate_limit_exceeded" });
+      }
       const headerSecret = String(req.headers["x-zalo-webhook-secret"] ?? req.headers["x-webhook-secret"] ?? "");
       const secCheck = gw.verifyZaloWebhookSecret(groupId, headerSecret);
       if (!secCheck.ok) {

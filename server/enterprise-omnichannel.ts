@@ -150,6 +150,7 @@ function minTier(a: DataClassificationTier, b: DataClassificationTier, c: DataCl
 }
 
 export class EnterpriseOmnichannelGateway {
+  private webhookRateBuckets = new Map<string, { count: number; resetAt: number }>();
   private readonly filePath: string;
   private readonly encKey: Buffer;
   private state: OmnichannelState;
@@ -249,6 +250,20 @@ export class EnterpriseOmnichannelGateway {
     } catch {
       return false;
     }
+  }
+
+  public checkWebhookRateLimit(bucketKey: string, maxPerMinute = 90): boolean {
+    const buckets = (this.webhookRateBuckets ??= new Map<string, { count: number; resetAt: number }>());
+    const now = Date.now();
+    const cur = buckets.get(bucketKey);
+    if (!cur || now >= cur.resetAt) {
+      if (buckets.size > 2000) buckets.clear();
+      buckets.set(bucketKey, { count: 1, resetAt: now + 60_000 });
+      return true;
+    }
+    if (cur.count >= maxPerMinute) return false;
+    cur.count += 1;
+    return true;
   }
 
   public claimWebhookUpdateOnce(updateKey: string | undefined): boolean {

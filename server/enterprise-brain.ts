@@ -220,6 +220,35 @@ export class EnterpriseBrainStore {
     return structuredClone(updated);
   }
 
+  public recordDreamPatternToKnowledge(input: {
+    title: string;
+    content: string;
+    scopeZone?: string;
+    sourceRef?: string;
+    authorEmail?: string;
+  }): OrgKnowledgeEntry | null {
+    const cleanTitle = input.title.trim().slice(0, 140);
+    const cleanContent = input.content.trim().slice(0, 2000);
+    if (!cleanTitle || !cleanContent) return null;
+    const duplicate = Object.values(this.state.knowledge).some(
+      (k) =>
+        k.kind === "operational_pattern" &&
+        k.status !== "deprecated" &&
+        k.title.toLowerCase() === cleanTitle.toLowerCase(),
+    );
+    if (duplicate) return null;
+    return this.proposeKnowledge(
+      {
+        kind: "operational_pattern",
+        title: cleanTitle,
+        content: cleanContent,
+        scopeZone: input.scopeZone || "all",
+        sourceRef: input.sourceRef || "memory-dream",
+      },
+      input.authorEmail || "memory-dream@rai2.si",
+    );
+  }
+
   public proposeKnowledge(
     input: {
       kind?: KnowledgeKind;
