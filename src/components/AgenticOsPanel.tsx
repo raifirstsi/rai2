@@ -2,6 +2,7 @@ import { EnterpriseBrainPanel } from "./EnterpriseBrainPanel";
 import { EnterpriseTeamPanel } from "./EnterpriseTeamPanel";
 import { EnterpriseOmnichannelPanel } from "./EnterpriseOmnichannelPanel";
 import { EnterpriseCeoConsolePanel } from "./EnterpriseCeoConsolePanel";
+import { TourGuideToggleButton } from "./Rai2QuickTour";
 import { EnterpriseGovernancePanel } from "./EnterpriseGovernancePanel";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -506,7 +507,9 @@ export function AgenticOsPanel({ botId, botName }: { botId?: string; botName?: s
                 <Activity size={18} className="shrink-0 text-accent" />
                 <h2 className="truncate text-sm sm:text-base font-semibold text-ink">Không gian Doanh nghiệp · rai2.si</h2>
               </div>
-              <button
+              <div className="flex items-center gap-1.5 shrink-0">
+                <TourGuideToggleButton />
+                <button
                 type="button"
                 onClick={() => setOpen(false)}
                 aria-label="Đóng"
@@ -514,6 +517,7 @@ export function AgenticOsPanel({ botId, botName }: { botId?: string; botName?: s
               >
                 <X size={18} />
               </button>
+              </div>
             </div>
 
             <div className="flex items-center gap-1.5 overflow-x-auto border-b border-hairline/60 bg-raised/60 px-3.5 py-2 sm:px-5 text-xs font-medium">

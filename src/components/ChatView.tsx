@@ -11,6 +11,7 @@ import { isMarginGuardAlert } from "@/lib/margin-guard";
 import { MarginGuardChatCard } from "./MarginGuardChatCard";
 import { MarginGuardModal } from "./MarginGuardModal";
 import { AgenticOsPanel } from "./AgenticOsPanel";
+import { TourGuideToggleButton } from "./Rai2QuickTour";
 import { useRai2Mode } from "@/lib/rai2-mode";
 import { copyText } from "@/lib/copy-text";
 import { ReactAction, ReactionChips } from "@/components/Reactions";
@@ -1234,6 +1235,7 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
           >
             <Monitor size={16} />{busy && place === "browser" && <span aria-hidden="true" className="absolute right-1 top-1 size-1.5 animate-pulse rounded-full bg-success" data-testid="computer-button-live" />}
           </button>}
+          <TourGuideToggleButton compact={Boolean(phoneMenu)} />
           {phoneMenu ? <ChatMoreMenu bot={bot} phoneHeader /> : (advanced || remoteClient) && <ChatHeaderMenu key={`menu:${bot.threadId}`} bot={bot} />}
         </div>
         </div>
