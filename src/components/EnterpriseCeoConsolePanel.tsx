@@ -70,6 +70,7 @@ export function EnterpriseCeoConsolePanel() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [isNonAdmin, setIsNonAdmin] = useState(false);
 
   const [secretName, setSecretName] = useState("");
   const [secretValue, setSecretValue] = useState("");
@@ -78,8 +79,12 @@ export function EnterpriseCeoConsolePanel() {
     try {
       const resp = await fetch("/api/enterprise/ceo-console");
       const data = (await resp.json()) as { console?: CeoConsoleSnap; error?: string };
+      if (resp.status === 403) {
+        setIsNonAdmin(true);
+        return;
+      }
       if (!resp.ok || !data.console) {
-        setErr(data.error || "Chỉ Admin/CEO mới xem được CEO Governance Console.");
+        setErr(data.error || "Không thể tải bảng tổng quan. Vui lòng thử lại.");
         return;
       }
       setSnap(data.console);
@@ -111,7 +116,7 @@ export function EnterpriseCeoConsolePanel() {
       }
       setSecretName("");
       setSecretValue("");
-      setMsg("Đã mã hóa Envelope DEK (AES-256-GCM) và lưu an toàn.");
+      setMsg("Đã mã hóa an toàn và cất vào két sắt công ty.");
       void loadConsole();
     } finally {
       setBusy(false);
@@ -130,10 +135,10 @@ export function EnterpriseCeoConsolePanel() {
       });
       const data = (await resp.json()) as { success?: boolean; rotated?: { keyVersion: number; reencryptedSecrets: number }; error?: string };
       if (!resp.ok || !data.success || !data.rotated) {
-        setErr(data.error || "Không thể xoay vòng DEK.");
+        setErr(data.error || "Không thể đổi chìa khóa bảo mật.");
         return;
       }
-      setMsg(`Đã xoay vòng DEK lên phiên bản v${data.rotated.keyVersion} (tái mã hóa ${data.rotated.reencryptedSecrets} secrets).`);
+      setMsg(`Đã tạo chìa khóa bảo mật mới (phiên bản v${data.rotated.keyVersion}) và khóa lại ${data.rotated.reencryptedSecrets} mật khẩu.`);
       void loadConsole();
     } finally {
       setBusy(false);
@@ -177,10 +182,10 @@ export function EnterpriseCeoConsolePanel() {
       });
       const data = (await resp.json()) as { valid?: boolean; schema?: string };
       if (!resp.ok || !data.valid) {
-        setErr("File backup không hợp lệ hoặc đã bị chỉnh sửa (AES-GCM AuthTag mismatch)!");
+        setErr("File sao lưu không hợp lệ hoặc đã bị chỉnh sửa!");
         return;
       }
-      setMsg(`Xác thực Backup thành công! Schema: ${data.schema} (AES-256-GCM nguyên vẹn).`);
+      setMsg(`File sao lưu hợp lệ và nguyên vẹn 100%!`);
     } catch {
       setErr("Tệp JSON không đúng định dạng .rai2enc.json.");
     } finally {
@@ -241,6 +246,19 @@ export function EnterpriseCeoConsolePanel() {
       </div>
 
       {msg && <div className="rounded-lg bg-emerald-500/10 px-3 py-2 text-xs text-emerald-600 dark:text-emerald-400">{msg}</div>}
+      {isNonAdmin && (
+        <div className="rounded-xl border border-accent/30 bg-accent/5 p-4 text-xs space-y-2.5">
+          <div className="text-sm font-semibold text-ink">Chào mừng bạn đến với Không gian Doanh nghiệp RAI²</div>
+          <p className="text-ink-secondary">
+            Bảng Tổng quan &amp; Két sắt Bảo mật chỉ hiển thị với Giám đốc / Quản trị viên. Bạn có thể dùng ngay các mục dành cho nhân viên ở thanh phía trên:
+          </p>
+          <ul className="list-disc pl-4 space-y-1 text-ink-secondary">
+            <li><strong>Quyết định &amp; Tri thức</strong>: Xem các quyết định mới nhất của công ty và đề xuất quy trình hay.</li>
+            <li><strong>Giao việc &amp; Quy trình</strong>: Theo dõi công việc được giao và bấm duyệt các thẻ cần xác nhận.</li>
+            <li><strong>Zalo / Telegram Nhóm</strong>: Lấy mã OTP 6 số để kết nối tài khoản Zalo/Telegram của bạn với Trợ lý AI.</li>
+          </ul>
+        </div>
+      )}
       {err && <div className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">{err}</div>}
 
       {snap && (
@@ -311,12 +329,12 @@ export function EnterpriseCeoConsolePanel() {
             </div>
             {Date.now() - snap.security.dekRotatedAt > 90 * 86_400_000 && (
               <div className="rounded-lg bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
-                Khuyến nghị bảo mật: Đã quá 90 ngày chưa xoay vòng khóa DEK. Hãy bấm "Đổi Khóa Bảo mật Mới".
+                Khuyến nghị bảo mật: Đã quá 90 ngày chưa đổi chìa khóa bảo mật. Hãy bấm "Đổi Khóa Bảo mật Mới".
               </div>
             )}
             <form onSubmit={(e) => void handleSealSecret(e)} className="flex flex-wrap gap-2">
               <input value={secretName} onChange={(e) => setSecretName(e.target.value)} placeholder="Tên Credential (VD: OPENAI_KEY)" className="w-44 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
-              <input type="password" value={secretValue} onChange={(e) => setSecretValue(e.target.value)} placeholder="Giá trị bí mật (được bọc AES-256-GCM)" className="flex-1 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+              <input type="password" value={secretValue} onChange={(e) => setSecretValue(e.target.value)} placeholder="Nhập mật khẩu / API Key cần giữ bí mật" className="flex-1 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
               <button type="submit" disabled={busy || !secretName.trim() || !secretValue.trim()} className="rounded-lg bg-accent px-3 py-1.5 font-medium text-white disabled:opacity-50">
                 Mã hóa & Lưu
               </button>

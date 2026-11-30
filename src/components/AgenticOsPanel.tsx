@@ -504,7 +504,7 @@ export function AgenticOsPanel({ botId, botName }: { botId?: string; botName?: s
             <div className="flex items-center justify-between gap-2 border-b border-hairline/60 bg-card px-4 py-3 sm:px-5 sm:py-3.5">
               <div className="flex min-w-0 items-center gap-2">
                 <Activity size={18} className="shrink-0 text-accent" />
-                <h2 className="truncate text-sm sm:text-base font-semibold text-ink">Trung tâm Điều hành AgenticOS · rai2.si</h2>
+                <h2 className="truncate text-sm sm:text-base font-semibold text-ink">Không gian Doanh nghiệp · rai2.si</h2>
               </div>
               <button
                 type="button"

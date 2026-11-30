@@ -108,7 +108,7 @@ export function EnterpriseTeamPanel() {
       const resp = await fetch("/api/enterprise/team");
       const data = (await resp.json()) as { team?: TeamState; error?: string };
       if (!resp.ok || !data.team) {
-        setErr(data.error || "Không thể tải trạng thái Đội ngũ AI & DAG.");
+        setErr(data.error || "Không thể tải trạng thái Giao việc & Quy trình.");
         return;
       }
       setTeam(data.team);
@@ -227,12 +227,12 @@ export function EnterpriseTeamPanel() {
       });
       const data = (await resp.json()) as { success?: boolean; team?: TeamState; error?: string };
       if (!resp.ok || !data.success) {
-        setErr(data.error || "Không thể tạo gói DAG.");
+        setErr(data.error || "Không thể tạo quy trình mới.");
         return;
       }
       if (data.team) setTeam(data.team);
       setDagName("");
-      setMsg("Đã đóng gói & phát hành DAG Workflow vào Org Library.");
+      setMsg("Đã lưu và phát hành quy trình vào Thư viện Công ty.");
     } finally {
       setBusy(false);
     }
@@ -250,11 +250,11 @@ export function EnterpriseTeamPanel() {
       });
       const data = (await resp.json()) as { success?: boolean; team?: TeamState; error?: string };
       if (!resp.ok || !data.success) {
-        setErr(data.error || "Không thể chạy DAG.");
+        setErr(data.error || "Không thể chạy quy trình.");
         return;
       }
       if (data.team) setTeam(data.team);
-      setMsg("Đã cập nhật tiến trình chạy DAG Workflow.");
+      setMsg("Đã cập nhật tiến trình quy trình.");
     } finally {
       setBusy(false);
     }
@@ -373,7 +373,7 @@ export function EnterpriseTeamPanel() {
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
               <input value={taskTitle} onChange={(e) => setTaskTitle(e.target.value)} placeholder="Tên đầu việc..." className="sm:col-span-2 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
               <input value={taskAssignee} onChange={(e) => setTaskAssignee(e.target.value)} placeholder="AI Thực hiện" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
-              <input value={taskZone} onChange={(e) => setTaskZone(e.target.value)} placeholder="Zone (VD: Zone 3)" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+              <input value={taskZone} onChange={(e) => setTaskZone(e.target.value)} placeholder="Phòng ban (VD: Kinh doanh)" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -438,7 +438,7 @@ export function EnterpriseTeamPanel() {
       {subTab === "dag" && (
         <div className="space-y-4">
           <form onSubmit={(e) => void handleCreateDag(e)} className="flex flex-wrap gap-2 rounded-xl border border-hairline/40 bg-card p-3 text-xs">
-            <input value={dagName} onChange={(e) => setDagName(e.target.value)} placeholder="Tên gói quy trình DAG (VD: Chốt đơn & Duyệt Margin)..." className="flex-1 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+            <input value={dagName} onChange={(e) => setDagName(e.target.value)} placeholder="Tên quy trình tự động (VD: Chốt đơn & Duyệt chi)..." className="flex-1 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
             <input value={dagZone} onChange={(e) => setDagZone(e.target.value)} placeholder="Zone" className="w-28 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
             <button type="submit" disabled={busy || !dagName.trim()} className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 font-medium text-white disabled:opacity-50">
               <Plus size={13} /> Lưu Quy trình
@@ -450,7 +450,7 @@ export function EnterpriseTeamPanel() {
               <div key={wf.id} className="flex items-center justify-between rounded-xl border border-hairline/40 bg-card p-3 text-xs">
                 <div>
                   <div className="font-semibold text-ink">{wf.name} ({wf.scopeZone})</div>
-                  <div className="text-[11px] text-ink-tertiary">{wf.steps.map((s) => s.title).join(" → ")} · Giới hạn bước: {wf.maxHops} · Ngân sách tối đa: ${wf.budgetCapUsd}</div>
+                  <div className="text-[11px] text-ink-tertiary">{wf.steps.map((s) => s.title).join(" → ")} · Giới hạn vòng lặp: {wf.maxHops} bước · Ngân sách tối đa: ${wf.budgetCapUsd}</div>
                 </div>
                 <button type="button" disabled={busy} onClick={() => void handleRunDag({ workflowId: wf.id })} className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2.5 py-1 font-medium text-emerald-600 hover:bg-emerald-500/25">
                   <Play size={12} /> Chạy Quy trình
@@ -464,7 +464,7 @@ export function EnterpriseTeamPanel() {
               <div className="text-xs font-medium text-ink">Tiến độ Quy trình đang chạy</div>
               {runs.map((r) => (
                 <div key={r.id} className="flex items-center justify-between rounded-xl border border-hairline/40 bg-inset p-2.5 text-xs">
-                  <span><strong>{r.workflowName}</strong> · Trạng thái: <code>{r.status}</code> · Hops: {r.hopCount} · Checkpoints: {Object.values(r.stepCheckpoints ?? {}).filter((c) => c.status === "completed").length}/{Object.keys(r.stepCheckpoints ?? {}).length}</span>
+                  <span><strong>{r.workflowName}</strong> · Trạng thái: <code>{r.status}</code> · Bước đã chạy: {r.hopCount} · Hoàn thành: {Object.values(r.stepCheckpoints ?? {}).filter((c) => c.status === "completed").length}/{Object.keys(r.stepCheckpoints ?? {}).length}</span>
                   {r.status === "waiting_approval" && (
                     <div className="flex gap-1.5">
                       <button type="button" disabled={busy} onClick={() => void handleRunDag({ runId: r.id, action: "approve" })} className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-emerald-600">Duyệt chạy tiếp</button>

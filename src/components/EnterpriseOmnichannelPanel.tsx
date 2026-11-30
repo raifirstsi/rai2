@@ -268,7 +268,7 @@ export function EnterpriseOmnichannelPanel() {
       {subTab === "channels" && (
         <div className="space-y-4">
           <form onSubmit={(e) => void handleSaveChannel(e)} className="space-y-2 rounded-xl border border-hairline/40 bg-card p-3 text-xs">
-            <div className="font-medium text-ink">Kết nối Nhóm Chat Doanh nghiệp (Zalo / Telegram / WhatsApp / Discord)</div>
+            <div className="font-medium text-ink">Kết nối Nhóm Zalo / Telegram của Công ty</div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
               <select value={platform} onChange={(e) => setPlatform(e.target.value as Platform)} className="rounded-lg border border-hairline/40 bg-inset px-2 py-1.5 text-ink">
                 <option value="telegram">Telegram</option>
@@ -278,7 +278,7 @@ export function EnterpriseOmnichannelPanel() {
               </select>
               <input value={chName} onChange={(e) => setChName(e.target.value)} placeholder="Tên nhóm (VD: Sales Zone 3)" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
               <input value={groupId} onChange={(e) => setGroupId(e.target.value)} placeholder="Group ID (VD: -100...)" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
-              <input value={scopeZone} onChange={(e) => setScopeZone(e.target.value)} placeholder="Zone" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+              <input value={scopeZone} onChange={(e) => setScopeZone(e.target.value)} placeholder="Phòng ban (VD: Kinh doanh)" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -319,7 +319,7 @@ export function EnterpriseOmnichannelPanel() {
                 <div>
                   <div className="font-semibold text-ink">[{ch.platform.toUpperCase()}] {ch.name} (<code>{ch.groupId}</code>)</div>
                   <div className="text-[11px] text-ink-tertiary">
-                    Zone: <strong>{ch.scopeZone}</strong> · Trần: <strong>{ch.maxChannelTier}</strong> · Khách lạ: {ch.allowExternalGuests ? "Khóa Public" : "Chặn tuyệt đối"}
+                    Zone: <strong>{ch.scopeZone}</strong> · Mức dữ liệu tối đa: <strong>{ch.maxChannelTier}</strong> · Khi có người ngoài nhóm: {ch.allowExternalGuests ? "Khóa Public" : "Chặn tuyệt đối"}
                   </div>
                 </div>
                 <ShieldAlert size={15} className={ch.allowExternalGuests ? "text-amber-500" : "text-emerald-500"} />
