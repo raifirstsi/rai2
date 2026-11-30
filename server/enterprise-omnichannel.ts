@@ -205,12 +205,13 @@ export class EnterpriseOmnichannelGateway {
     );
     if (!ch) return { ok: false };
     const realSecret = unsealSecret(ch.webhookSecret, this.encKey);
-    if (realSecret) {
-      const a = Buffer.from(realSecret, "utf8");
-      const b = Buffer.from(providedSecret, "utf8");
-      if (a.length !== b.length || !timingSafeEqual(a, b)) {
-        return { ok: false };
-      }
+    if (!realSecret) {
+      return { ok: false };
+    }
+    const a = Buffer.from(realSecret, "utf8");
+    const b = Buffer.from(providedSecret, "utf8");
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      return { ok: false };
     }
     return { ok: true, telegramBotToken: unsealSecret(ch.telegramBotToken, this.encKey) };
   }

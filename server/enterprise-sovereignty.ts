@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, scryptSync } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
@@ -522,7 +522,7 @@ export class EnterpriseSovereigntyManager {
     };
   }
 
-  public buildOpenExportBundle(tenantId = "default", actor = "admin"): {
+  public buildOpenExportBundle(rawTenantId = "default", actor = "admin"): {
     jsonBundle: Record<string, unknown>;
     markdownBundle: string;
     csvBundle: string;
@@ -534,6 +534,7 @@ export class EnterpriseSovereigntyManager {
       ciphertext: string;
     };
   } {
+    const tenantId = this.sanitizeTenantId(rawTenantId);
     const gov = getEnterpriseGovernanceStore().getState();
     const brain = getEnterpriseBrainStore().getState();
     const team = getEnterpriseTeamOrchestrator().getState();
@@ -585,7 +586,11 @@ export class EnterpriseSovereigntyManager {
       tasks: Object.keys(team.workItems).length,
     });
 
-    const csvEscape = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const csvEscape = (v: unknown) => {
+      let s = String(v ?? "");
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      return `"${s.replace(/"/g, '""')}"`;
+    };
     const csvRows = [
       ["Loại", "ID", "Tiêu đề / Tên", "Phạm vi Zone", "Trạng thái", "Chi tiết"],
       ...Object.values(gov.employees).map((e) => ["Nhân sự", e.email, e.name, e.zone || "all", e.status, `${e.role} (${e.maxDataTier})`]),
@@ -624,7 +629,10 @@ export class EnterpriseSovereigntyManager {
     const brain = getEnterpriseBrainStore().getState();
     const team = getEnterpriseTeamOrchestrator().getState();
     const auditTrail = getEnterpriseGovernanceStore().queryAuditTrail({ limit: 500 });
+    const tid = this.sanitizeTenantId(tenantId);
     const tmpPath = join(tmpdir(), `rai2-sovereign-${randomUUID()}.sqlite`);
+    const fd = openSync(tmpPath, "w", 0o600);
+    closeSync(fd);
 
     const db = new DatabaseSync(tmpPath);
     try {
@@ -640,7 +648,7 @@ export class EnterpriseSovereigntyManager {
 
       const insertMeta = db.prepare("INSERT INTO export_metadata (key, value) VALUES (?, ?)");
       insertMeta.run("schema", String((bundle.jsonBundle as Record<string, unknown>).schema ?? "rai2-enterprise-open-export-v1"));
-      insertMeta.run("tenantId", tenantId);
+      insertMeta.run("tenantId", tid);
       insertMeta.run("exportedBy", actor);
       insertMeta.run("exportedAt", String((bundle.jsonBundle as Record<string, unknown>).exportedAt ?? new Date().toISOString()));
       insertMeta.run("keyVersion", String(bundle.encryptedBackupPackage.keyVersion));

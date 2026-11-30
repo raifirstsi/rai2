@@ -122,4 +122,21 @@ describe("Enterprise Phase 5: Envelope Encryption, Key Rotation, Open Export & C
       unlinkSync(checkDbPath);
     }
   });
+
+  it("neutralizes CSV formula injection and sanitizes tenantId on exports", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-sov-csv-"));
+    dirs.push(dir);
+    getEnterpriseBrainStore().proposeDecision({
+      title: "=HYPERLINK(\"http://evil.example\",\"Click\")",
+      summary: "+cmd|'/C calc'!A0",
+      effectiveFrom: "2026-11-30",
+      scopeZone: "all",
+      proposedBy: "attacker@acme.vn",
+    });
+    const mgr = new EnterpriseSovereigntyManager(dir);
+    const bundle = mgr.buildOpenExportBundle("../evil-tenant", "ceo@acme.vn");
+    expect(bundle.jsonBundle.tenantId).toBe("evil-tenant");
+    expect(bundle.csvBundle).toContain('"' + "'=HYPERLINK");
+    expect(bundle.csvBundle).toContain('"' + "'+cmd");
+  });
 });

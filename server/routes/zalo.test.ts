@@ -161,4 +161,23 @@ describe("server/routes/zalo - Multi-Tenant Zalo Integration", () => {
     expect(data).toEqual({ ok: true });
     expect(existsSync(configFile)).toBe(false);
   });
+
+  it("rejects unauthorized zalo-personal webhook when secretKey is configured", async () => {
+    const onPersonalMessage = vi.fn();
+    const call = createCaller({ onPersonalMessage });
+    await call({
+      path: "/api/zalo/personal",
+      method: "POST",
+      admin: true,
+      body: { phone: "0976087820", secretKey: "zalo-gw-secret-999", assignedBotId: "bot-rai" },
+    });
+
+    const [badStatus] = await call({
+      path: "/api/webhooks/zalo-personal",
+      method: "POST",
+      body: { fromId: "spoof", text: "hi" },
+    });
+    expect(badStatus).toBe(403);
+    expect(onPersonalMessage).not.toHaveBeenCalled();
+  });
 });
