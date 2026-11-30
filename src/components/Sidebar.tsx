@@ -1,3 +1,4 @@
+import { selectEnterpriseTourTab } from "./Rai2QuickTour";
 import { OrganizationIdentity } from "./OrganizationIdentity";
 import { RaiLogo } from "./RaiLogo";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch } from "react";
@@ -941,6 +942,83 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
   );
 });
 
+
+function EnterpriseCeoToolsSubmenu({
+  plusItem,
+  onCloseMenu,
+  onOpenToc,
+  onOpenVault,
+  onOpenMarginGuard,
+  onOpenStrategyMap,
+  onOpenFridayPulse,
+  onOpenFiveLevers,
+  onOpenArchitecture,
+  onOpenAutonomy,
+}: {
+  plusItem: string;
+  onCloseMenu: () => void;
+  onOpenToc: () => void;
+  onOpenVault: () => void;
+  onOpenMarginGuard: () => void;
+  onOpenStrategyMap: () => void;
+  onOpenFridayPulse: () => void;
+  onOpenFiveLevers: () => void;
+  onOpenArchitecture: () => void;
+  onOpenAutonomy: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        role="menuitem"
+        aria-expanded={expanded}
+        className={plusItem}
+      >
+        <Crown size={16} className="text-amber-500 shrink-0" />
+        <span className="flex-1 font-medium text-ink truncate">Công cụ Giám đốc &amp; AI ({expanded ? "Thu gọn" : "8 mục"})</span>
+      </button>
+      {expanded && (
+        <div className="ml-2 border-l border-hairline/50 pl-1.5 space-y-0.5">
+          <button type="button" onClick={() => { onCloseMenu(); onOpenToc(); }} role="menuitem" className={plusItem}>
+            <Gauge size={15} className="text-amber-500 shrink-0" />
+            <span className="flex-1 truncate">Tìm Điểm Nghẽn Kinh Doanh</span>
+          </button>
+          <button type="button" onClick={() => { onCloseMenu(); onOpenMarginGuard(); }} role="menuitem" className={plusItem}>
+            <ShieldAlert size={15} className="text-amber-500 shrink-0" />
+            <span className="flex-1 truncate">Bảo Vệ Biên Lợi Nhuận (P&amp;L)</span>
+          </button>
+          <button type="button" onClick={() => { onCloseMenu(); onOpenFridayPulse(); }} role="menuitem" className={plusItem}>
+            <Activity size={15} className="text-violet-500 shrink-0" />
+            <span className="flex-1 truncate">Báo Cáo Cuối Ngày 17:00</span>
+          </button>
+          <button type="button" onClick={() => { onCloseMenu(); onOpenFiveLevers(); }} role="menuitem" className={plusItem}>
+            <TrendingUp size={15} className="text-emerald-500 shrink-0" />
+            <span className="flex-1 truncate">Mô Phỏng Tăng Trưởng (5 Đòn Bẩy)</span>
+          </button>
+          <button type="button" onClick={() => { onCloseMenu(); onOpenVault(); }} role="menuitem" className={plusItem}>
+            <BookOpen size={15} className="text-emerald-500 shrink-0" />
+            <span className="flex-1 truncate">Két Sắt Ngữ Cảnh Công Ty</span>
+          </button>
+          <button type="button" onClick={() => { onCloseMenu(); onOpenStrategyMap(); }} role="menuitem" className={plusItem}>
+            <Compass size={15} className="text-indigo-500 shrink-0" />
+            <span className="flex-1 truncate">Bản Đồ 7 Phòng Ban</span>
+          </button>
+          <button type="button" onClick={() => { onCloseMenu(); onOpenArchitecture(); }} role="menuitem" className={plusItem}>
+            <Building2 size={15} className="text-accent shrink-0" />
+            <span className="flex-1 truncate">Kiểm Tra Độ Tin Cậy AI</span>
+          </button>
+          <button type="button" onClick={() => { onCloseMenu(); onOpenAutonomy(); }} role="menuitem" className={plusItem}>
+            <GraduationCap size={15} className="text-accent shrink-0" />
+            <span className="flex-1 truncate">Đánh Giá Tự Động Hóa 95%</span>
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
 export function Sidebar({ open, onClose, collapseToIcons = false }: {
   open: boolean;
   onClose: () => void;
@@ -1257,7 +1335,7 @@ export function Sidebar({ open, onClose, collapseToIcons = false }: {
             data-testid="sidebar-new-bot-btn"
           >
             <Crown size={16} className="text-amber-500" />
-            <span className="flex-1 font-medium truncate">Tuyển Nhân Sự Số (7 Vùng)</span>
+            <span className="flex-1 font-medium truncate">Tuyển Trợ lý AI (7 Phòng ban)</span>
           </button>}
           <button
             onClick={() => {
@@ -1288,85 +1366,33 @@ export function Sidebar({ open, onClose, collapseToIcons = false }: {
           {teamSettingsAllowed !== false && isEnterprise && (
             <>
               <button
-                onClick={() => { setPlusOpen(false); setTocModalOpen(true); }}
-                role="menuitem"
-                className={plusItem}
-              >
-                <Gauge size={16} className="text-amber-500 shrink-0" />
-                <span className="flex-1 font-medium text-ink truncate">Bắt Điểm Nghẽn TOC</span>
-              </button>
-              <button
-                onClick={() => { setPlusOpen(false); setHireDialogOpen(true); }}
-                role="menuitem"
-                className={plusItem}
-              >
-                <Sparkles size={16} className="text-accent shrink-0" />
-                <span className="flex-1 font-medium text-ink truncate">Tuyển Nhân Sự Số</span>
-              </button>
-              <button
-                onClick={() => { setPlusOpen(false); setVaultModalOpen(true); }}
-                role="menuitem"
-                className={plusItem}
-              >
-                <BookOpen size={16} className="text-emerald-500 shrink-0" />
-                <span className="flex-1 font-medium text-ink truncate">Két Sắt Ngữ Cảnh</span>
-              </button>
-              <button
                 onClick={() => { setPlusOpen(false); setVoiceToSopModalOpen(true); }}
                 role="menuitem"
                 className={plusItem}
               >
                 <FileCheck size={16} className="text-blue-500 shrink-0" />
-                <span className="flex-1 font-medium text-ink truncate">Đóng Gói SOP (Voice)</span>
+                <span className="flex-1 font-medium text-ink truncate">Thu âm tạo Quy trình (SOP)</span>
               </button>
               <button
-                onClick={() => { setPlusOpen(false); setMarginGuardModalOpen(true); }}
-                role="menuitem"
-                className={plusItem}
-              >
-                <ShieldAlert size={16} className="text-amber-500 shrink-0" />
-                <span className="flex-1 font-medium text-ink truncate">Margin Guard (P&L)</span>
-              </button>
-              <button
-                onClick={() => { setPlusOpen(false); setStrategyMapModalOpen(true); }}
-                role="menuitem"
-                className={plusItem}
-              >
-                <Compass size={16} className="text-indigo-500 shrink-0" />
-                <span className="flex-1 font-medium text-ink truncate">Bản Đồ 7 Vùng</span>
-              </button>
-              <button
-                onClick={() => { setPlusOpen(false); setFridayPulseModalOpen(true); }}
-                role="menuitem"
-                className={plusItem}
-              >
-                <Activity size={16} className="text-violet-500 shrink-0" />
-                <span className="flex-1 font-medium text-ink truncate">Nhịp Thở 17:00 ($ARI$)</span>
-              </button>
-              <button
-                onClick={() => { setPlusOpen(false); setFiveLeversModalOpen(true); }}
-                role="menuitem"
-                className={plusItem}
-              >
-                <TrendingUp size={16} className="text-emerald-500 shrink-0" />
-                <span className="flex-1 font-medium text-ink truncate">Mô Phỏng 5 Đòn Bẩy (P&L)</span>
-              </button>
-              <button
-                onClick={() => { setPlusOpen(false); setArchitectureModalOpen(true); }}
+                onClick={() => { setPlusOpen(false); selectEnterpriseTourTab("ceo"); }}
                 role="menuitem"
                 className={plusItem}
               >
                 <Building2 size={16} className="text-accent shrink-0" />
-                <span className="flex-1 font-medium text-ink truncate">Sát Hạch Kiến Trúc (/21)</span>
+                <span className="flex-1 font-medium text-ink truncate">Không gian Doanh nghiệp (5 mục)</span>
               </button>
-              <button
-                onClick={() => { setPlusOpen(false); setAutonomyModalOpen(true); }}
-                role="menuitem"
-                className={plusItem}
-              >
-                <GraduationCap size={16} className="text-accent shrink-0" />
-                <span className="flex-1 font-medium text-ink truncate">Tốt Nghiệp Tự Trị 95%</span>
-              </button>
+              <EnterpriseCeoToolsSubmenu
+                plusItem={plusItem}
+                onCloseMenu={() => setPlusOpen(false)}
+                onOpenToc={() => setTocModalOpen(true)}
+                onOpenVault={() => setVaultModalOpen(true)}
+                onOpenMarginGuard={() => setMarginGuardModalOpen(true)}
+                onOpenStrategyMap={() => setStrategyMapModalOpen(true)}
+                onOpenFridayPulse={() => setFridayPulseModalOpen(true)}
+                onOpenFiveLevers={() => setFiveLeversModalOpen(true)}
+                onOpenArchitecture={() => setArchitectureModalOpen(true)}
+                onOpenAutonomy={() => setAutonomyModalOpen(true)}
+              />
             </>
           )}
           {teamSettingsAllowed !== false && isCreator && (

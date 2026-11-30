@@ -67,7 +67,7 @@ function plusMenu(admin: boolean | null) {
 
 describe("the sidebar's + menu", () => {
   it("offers a new bot and templates to someone who can make one, and while that isn't known yet", () => {
-    for (const admin of [true, null]) expect(plusMenu(admin)).toEqual(["New bot", "New group chat", "Templates"]);
+    for (const admin of [true, null]) expect(plusMenu(admin)).toEqual(["Tuyển Trợ lý AI (7 Phòng ban)", "New group chat", "Templates", "Thu âm tạo Quy trình (SOP)", "Không gian Doanh nghiệp (5 mục)", "Chuyển: Cá nhân"]);
   });
 
   it("offers neither to a User, who keeps New group chat", () => {
