@@ -183,6 +183,75 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       return json(res, 200, { ok: true, result: resMsg });
     }
 
+    if (method === "POST" && path === "/api/webhooks/zalo-enterprise") {
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as {
+        updateId?: string | number;
+        messageId?: string;
+        groupId?: string;
+        fromId?: string;
+        fromName?: string;
+        text?: string;
+        workspaceId?: string;
+      };
+      const groupId = body.groupId !== undefined ? String(body.groupId).trim() : "";
+      const fromId = body.fromId !== undefined ? String(body.fromId).trim() : "";
+      const text = body.text ?? "";
+      if (!groupId || !fromId || !text.trim()) {
+        return json(res, 200, { ok: true, ignored: true });
+      }
+      const gw = getEnterpriseOmnichannelGateway();
+      const headerSecret = String(req.headers["x-zalo-webhook-secret"] ?? req.headers["x-webhook-secret"] ?? "");
+      const secCheck = gw.verifyZaloWebhookSecret(groupId, headerSecret);
+      if (!secCheck.ok) {
+        return json(res, 403, { error: "invalid_zalo_webhook_secret" });
+      }
+      const updateKey = body.updateId !== undefined ? `zalo:${groupId}:${body.updateId}` : undefined;
+      if (!gw.claimWebhookUpdateOnce(updateKey)) {
+        return json(res, 200, { ok: true, duplicate: true });
+      }
+      const resMsg = gw.processInboundMessage({
+        platform: "zalo",
+        channelGroupId: groupId,
+        externalUserId: fromId,
+        externalDisplayName: body.fromName || fromId,
+        messageText: text,
+        replyToExternalId: body.messageId,
+      });
+      let finalReply = resMsg.outboundReply;
+      if (resMsg.allowed && resMsg.reason !== "identity_bound" && deps?.runOmnichannelBotTurn) {
+        try {
+          const chCfg = Object.values(gw.getStateMasked().channels).find((c) => c.platform === "zalo" && c.groupId === groupId);
+          const aiReply = await deps.runOmnichannelBotTurn({
+            botId: chCfg?.botId || "enterprise-group-bot",
+            platform: "zalo",
+            channelGroupId: groupId,
+            senderEmail: resMsg.senderEmail,
+            senderName: body.fromName || fromId,
+            text: resMsg.sanitizedInboundText,
+            effectiveTier: resMsg.effectiveTier,
+          });
+          if (aiReply && aiReply.trim()) {
+            const gov = getEnterpriseGovernanceStore().getState();
+            const outDlp = scanAndRedactText(aiReply.trim(), {
+              dlpEnabled: gov.constitution.dlpEnabled,
+              censorshipEnabled: gov.constitution.censorshipEnabled,
+              forbiddenTopics: gov.constitution.forbiddenTopics,
+              blockOnForbiddenTopic: false,
+              auditActor: chCfg?.botName || "zalo-bot",
+              auditAction: "enterprise.omnichannel_outbound_dlp",
+            });
+            finalReply = outDlp.sanitizedText;
+            resMsg.outboundReply = finalReply;
+          }
+        } catch {}
+      }
+      if (finalReply) {
+        void gw.dispatchZaloReply(body.workspaceId || "default", groupId, finalReply);
+      }
+      return json(res, 200, { ok: true, result: resMsg });
+    }
+
     if (!path.startsWith("/api/enterprise/")) return PASS;
     if (requireEnterpriseVip(res, json)) return;
 

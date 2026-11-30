@@ -12447,6 +12447,24 @@ async function dispatchZaloOutbound(workspaceId: string, toId: string, messageTe
 
 ROUTES.push(createZaloRoutes({
   dataDir: DATA_DIR,
+  onOAMessage: async (senderId, text) => {
+    const targetBot = store.bots[0];
+    if (!targetBot) return;
+    const prompt = `[Tin nhắn từ Zalo OA - ${senderId}]:\n${text}`;
+    try {
+      await startOrQueueDirectMessage(
+        targetBot.id,
+        targetBot.threadId,
+        prompt,
+        undefined,
+        undefined,
+        { name: `Zalo OA (${senderId})` },
+        { kind: "user", label: "zalo-oa" },
+      );
+    } catch (err) {
+      console.warn("[zalo-oa] dispatch failed:", err);
+    }
+  },
   onPersonalMessage: async (botId, senderId, text, senderName, wsId) => {
     const targetBot = (botId ? store.bot(botId) : null) || store.bots[0];
     if (!targetBot) return;

@@ -216,6 +216,41 @@ export class EnterpriseOmnichannelGateway {
     return { ok: true, telegramBotToken: unsealSecret(ch.telegramBotToken, this.encKey) };
   }
 
+  public verifyZaloWebhookSecret(groupId: string, providedSecret: string): { ok: boolean } {
+    const ch = Object.values(this.state.channels).find(
+      (c) => c.platform === "zalo" && c.groupId === groupId.trim() && c.enabled,
+    );
+    if (!ch) return { ok: false };
+    const realSecret = unsealSecret(ch.webhookSecret, this.encKey);
+    if (!realSecret) return { ok: false };
+    const a = Buffer.from(realSecret, "utf8");
+    const b = Buffer.from(providedSecret, "utf8");
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      return { ok: false };
+    }
+    return { ok: true };
+  }
+
+  public async dispatchZaloReply(workspaceId: string, toId: string, text: string): Promise<boolean> {
+    if (!toId.trim() || !text.trim()) return false;
+    const CHUNK_LIMIT = 1800;
+    try {
+      for (let offset = 0; offset < text.length; offset += CHUNK_LIMIT) {
+        const chunk = text.slice(offset, offset + CHUNK_LIMIT);
+        const resp = await fetch("http://127.0.0.1:18789/send-message", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ workspaceId: workspaceId || "default", toId, text: chunk }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!resp.ok) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   public claimWebhookUpdateOnce(updateKey: string | undefined): boolean {
     if (!updateKey) return true;
     if (this.processedUpdateIds.has(updateKey)) return false;
@@ -352,7 +387,7 @@ export class EnterpriseOmnichannelGateway {
         ? { webhookSecret: sealSecret(input.webhookSecret.trim(), this.encKey) }
         : existing?.webhookSecret
           ? { webhookSecret: existing.webhookSecret }
-          : input.platform === "telegram"
+          : input.platform === "telegram" || input.platform === "zalo"
             ? { webhookSecret: sealSecret(randomBytes(18).toString("hex"), this.encKey) }
             : {}),
       enabled: input.enabled ?? existing?.enabled ?? true,

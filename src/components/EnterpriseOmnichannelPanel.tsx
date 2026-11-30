@@ -108,7 +108,7 @@ export function EnterpriseOmnichannelPanel() {
           maxChannelTier: maxTier,
           allowExternalGuests: allowGuests,
           telegramBotToken: platform === "telegram" ? tgToken : undefined,
-          webhookSecret: platform === "telegram" ? tgWebhookSecret : undefined,
+          webhookSecret: platform === "telegram" || platform === "zalo" ? tgWebhookSecret : undefined,
         }),
       });
       const data = (await resp.json()) as { success?: boolean; omnichannel?: OmnichannelState; error?: string };
@@ -289,10 +289,10 @@ export function EnterpriseOmnichannelPanel() {
                   <option value="confidential">Mức dữ liệu: Tuyệt mật</option>
                 </select>
                 {platform === "telegram" && (
-                  <>
-                    <input value={tgToken} onChange={(e) => setTgToken(e.target.value)} placeholder="Telegram Bot Token (tùy chọn)" className="w-44 rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-ink" />
-                    <input value={tgWebhookSecret} onChange={(e) => setTgWebhookSecret(e.target.value)} placeholder="Webhook Secret (bảo mật)" className="w-40 rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-ink" />
-                  </>
+                  <input value={tgToken} onChange={(e) => setTgToken(e.target.value)} placeholder="Telegram Bot Token (tùy chọn)" className="w-44 rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-ink" />
+                )}
+                {(platform === "telegram" || platform === "zalo") && (
+                  <input value={tgWebhookSecret} onChange={(e) => setTgWebhookSecret(e.target.value)} placeholder="Webhook Secret (bảo mật)" className="w-40 rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-ink" />
                 )}
                 <label className="flex items-center gap-1.5 text-ink-secondary">
                   <input type="checkbox" checked={allowGuests} onChange={(e) => setAllowGuests(e.target.checked)} />
@@ -309,7 +309,7 @@ export function EnterpriseOmnichannelPanel() {
               </div>
             )}
             <div className="text-[11px] text-ink-tertiary">
-              Telegram Webhook URL: <code>/api/webhooks/telegram-enterprise</code>
+              Zalo Webhook URL: <code>/api/webhooks/zalo-enterprise</code> · Telegram Webhook URL: <code>/api/webhooks/telegram-enterprise</code>
             </div>
           </form>
 

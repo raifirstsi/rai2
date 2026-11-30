@@ -157,4 +157,26 @@ describe("Enterprise Phase 4: Omnichannel (Zalo, Telegram, WhatsApp, Discord), O
     // Real OTP must be invalidated after 5 failed attempts
     expect(gw.verifyBindingOtp(otp.code, "u1")).toBeNull();
   });
+
+  it("verifies Zalo Enterprise webhook secret fail-closed and deduplicates updateId", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-omni-zalo-"));
+    dirs.push(dir);
+    const gw = new EnterpriseOmnichannelGateway(dir);
+    gw.upsertChannel({
+      platform: "zalo",
+      name: "Zalo Nhóm Kinh Doanh",
+      groupId: "zalo-grp-88",
+      scopeZone: "Zone 3",
+      maxChannelTier: "internal",
+      webhookSecret: "zalo-ent-secret-xyz",
+    });
+
+    expect(gw.verifyZaloWebhookSecret("zalo-grp-88", "wrong").ok).toBe(false);
+    expect(gw.verifyZaloWebhookSecret("zalo-grp-88", "").ok).toBe(false);
+    expect(gw.verifyZaloWebhookSecret("unknown-grp", "zalo-ent-secret-xyz").ok).toBe(false);
+    expect(gw.verifyZaloWebhookSecret("zalo-grp-88", "zalo-ent-secret-xyz").ok).toBe(true);
+
+    expect(gw.claimWebhookUpdateOnce("zalo:zalo-grp-88:msg-1")).toBe(true);
+    expect(gw.claimWebhookUpdateOnce("zalo:zalo-grp-88:msg-1")).toBe(false);
+  });
 });
