@@ -2,7 +2,7 @@ import { EnterpriseBrainPanel } from "./EnterpriseBrainPanel";
 import { EnterpriseTeamPanel } from "./EnterpriseTeamPanel";
 import { EnterpriseOmnichannelPanel } from "./EnterpriseOmnichannelPanel";
 import { EnterpriseCeoConsolePanel } from "./EnterpriseCeoConsolePanel";
-import { TourGuideToggleButton } from "./Rai2QuickTour";
+import { ENTERPRISE_TOUR_STEPS, ENTERPRISE_TAB_EVENT, TourGuideToggleButton } from "./Rai2QuickTour";
 import { EnterpriseGovernancePanel } from "./EnterpriseGovernancePanel";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -90,6 +90,18 @@ export function AgenticOsPanel({ botId, botName }: { botId?: string; botName?: s
   const [open, setOpen] = useState(false);
   const [simpleMode, setSimpleMode] = useState(true);
   const [tab, setTab] = useState<ActiveTab>("ceo");
+
+  useEffect(() => {
+    const onSelectTab = (ev: Event) => {
+      const nextTab = (ev as CustomEvent<{ tab?: string }>).detail?.tab;
+      if (nextTab && ENTERPRISE_TOUR_STEPS.some((s) => s.enterpriseTab === nextTab)) {
+        setOpen(true);
+        setTab(nextTab as ActiveTab);
+      }
+    };
+    window.addEventListener(ENTERPRISE_TAB_EVENT, onSelectTab);
+    return () => window.removeEventListener(ENTERPRISE_TAB_EVENT, onSelectTab);
+  }, []);
   const [showQuickGuide, setShowQuickGuide] = useState<boolean>(() => {
     try {
       return localStorage.getItem("rai2_hide_quick_guide") !== "1";
@@ -508,7 +520,7 @@ export function AgenticOsPanel({ botId, botName }: { botId?: string; botName?: s
                 <h2 className="truncate text-sm sm:text-base font-semibold text-ink">Không gian Doanh nghiệp · rai2.si</h2>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                <TourGuideToggleButton />
+                <TourGuideToggleButton mode="enterprise" />
                 <button
                 type="button"
                 onClick={() => setOpen(false)}
