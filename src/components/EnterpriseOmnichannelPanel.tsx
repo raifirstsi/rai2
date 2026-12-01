@@ -63,6 +63,7 @@ export function EnterpriseOmnichannelPanel() {
   const [allowGuests, setAllowGuests] = useState(false);
   const [topicId, setTopicId] = useState("");
   const [replyMode, setReplyMode] = useState<"always" | "mention_only">("always");
+  const [botMentionsText, setBotMentionsText] = useState("@dewee, @rai2");
   const [pairingMode, setPairingMode] = useState<"strict_block" | "admin_approve">("strict_block");
   const [tgToken, setTgToken] = useState("");
   const [tgWebhookSecret, setTgWebhookSecret] = useState("");
@@ -117,6 +118,7 @@ export function EnterpriseOmnichannelPanel() {
           allowExternalGuests: allowGuests,
           topicId: topicId.trim() || undefined,
           replyMode,
+          botMentions: botMentionsText.split(",").map((s: string) => s.trim()).filter(Boolean),
           pairingMode,
           telegramBotToken: platform === "telegram" ? tgToken : undefined,
           webhookSecret: platform === "telegram" || platform === "zalo" ? tgWebhookSecret : undefined,
@@ -364,7 +366,8 @@ export function EnterpriseOmnichannelPanel() {
                   <option value="always">Trả lời mọi tin nhắn</option>
                   <option value="mention_only">Chỉ trả lời khi @gọi tên</option>
                 </select>
-                <select value={pairingMode} onChange={(e) => setPairingMode(e.target.value as "strict_block" | "admin_approve")} className="rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-ink">
+                <input value={botMentionsText} onChange={(e) => setBotMentionsText(e.target.value)} placeholder="@mention (VD: @dewee, @salebot)" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+              <select value={pairingMode} onChange={(e) => setPairingMode(e.target.value as "strict_block" | "admin_approve")} className="rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-ink">
                   <option value="strict_block">Chặn người lạ</option>
                   <option value="admin_approve">Người lạ chờ sếp duyệt</option>
                 </select>

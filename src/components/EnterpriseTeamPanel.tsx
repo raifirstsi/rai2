@@ -70,6 +70,8 @@ interface TeamState {
   dagRuns: Record<string, DagRun>;
   escalations: Record<string, EscalationCard>;
   pendingApprovals?: Record<string, { id: string; kind: string; title: string; detail: string; requestedBy: string; status: string }>;
+  delegationLinks?: Record<string, string[]>;
+  botProfiles?: Record<string, { botId: string; botName: string; botMode: "predefined" | "open"; isSystemBot?: boolean }>;
   reminders: Record<string, ReminderRule>;
 }
 
@@ -96,6 +98,12 @@ export function EnterpriseTeamPanel() {
   const [taskLead, setTaskLead] = useState("Trưởng nhóm Kinh doanh");
   const [taskPriority, setTaskPriority] = useState<"normal" | "high" | "urgent">("normal");
   const [taskDueHours, setTaskDueHours] = useState("24");
+  const [taskDependsOnId, setTaskDependsOnId] = useState("");
+  const [linkSourceBot, setLinkSourceBot] = useState("bot-lead");
+  const [linkTargetsText, setLinkTargetsText] = useState("tro-ly-sales");
+  const [profileBotId, setProfileBotId] = useState("tro-ly-sales");
+  const [profileBotName, setProfileBotName] = useState("Trợ lý Sales");
+  const [profileBotMode, setProfileBotMode] = useState<"predefined" | "open">("predefined");
 
   const [dagName, setDagName] = useState("");
   const [dagZone, setDagZone] = useState("Zone 3");
@@ -139,6 +147,7 @@ export function EnterpriseTeamPanel() {
           assignedBotName: taskAssignee,
           leadBotId: taskLead,
           priority: taskPriority,
+          ...(taskDependsOnId ? { dependsOnTaskIds: [taskDependsOnId] } : {}),
           dueAt: Number(taskDueHours) > 0 ? Date.now() + Number(taskDueHours) * 3_600_000 : undefined,
         }),
       });
@@ -149,6 +158,7 @@ export function EnterpriseTeamPanel() {
       }
       if (data.team) setTeam(data.team);
       setTaskTitle("");
+      setTaskDependsOnId("");
       setMsg("Đã giao việc cho Đội ngũ AI & đồng bộ lên Cross-Bot Awareness Bus.");
     } finally {
       setBusy(false);
@@ -334,6 +344,51 @@ export function EnterpriseTeamPanel() {
   const openEscCount = escalations.filter((e) => e.status === "open").length;
   const reminders = Object.values(team?.reminders ?? {});
 
+  const handleSaveDelegationLinks = async () => {
+    const targets = linkTargetsText.split(",").map((s) => s.trim()).filter(Boolean);
+    if (!linkSourceBot.trim()) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const resp = await fetch("/api/enterprise/team/delegation-links", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceBotId: linkSourceBot.trim(), targetBotIds: targets }),
+      });
+      const data = (await resp.json()) as { team?: TeamState; error?: string };
+      if (!resp.ok) {
+        setErr(data.error || "Không thể lưu ma trận giao việc.");
+        return;
+      }
+      if (data.team) setTeam(data.team);
+      setMsg(`Đã cập nhật quyền giao việc: ${linkSourceBot} → ${targets.join(", ") || "(không)"}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveBotProfile = async () => {
+    if (!profileBotId.trim() || !profileBotName.trim()) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const resp = await fetch("/api/enterprise/team/bot-profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ botId: profileBotId.trim(), botName: profileBotName.trim(), botMode: profileBotMode }),
+      });
+      const data = (await resp.json()) as { team?: TeamState; error?: string };
+      if (!resp.ok) {
+        setErr(data.error === "system_bot_readonly" ? "System Bot ở chế độ chỉ đọc, không thể mở khóa." : data.error || "Không thể lưu cấu hình Bot.");
+        return;
+      }
+      if (data.team) setTeam(data.team);
+      setMsg(`Đã lưu chế độ Bot ${profileBotName} (${profileBotMode}).`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleResolvePendingApproval = async (approvalId: string, decision: "approved" | "rejected") => {
     setBusy(true);
     try {
@@ -423,12 +478,54 @@ export function EnterpriseTeamPanel() {
                   <option value="urgent">Ưu tiên: Khẩn</option>
                 </select>
                 <input type="number" min={1} max={720} value={taskDueHours} onChange={(e) => setTaskDueHours(e.target.value)} className="w-24 rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-ink" title="Hạn chót (giờ)" />
+                <select value={taskDependsOnId} onChange={(e) => setTaskDependsOnId(e.target.value)} className="max-w-[200px] rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-ink" title="Phụ thuộc vào việc trước">
+                  <option value="">Không phụ thuộc việc trước</option>
+                  {tasks.filter((t) => t.status !== "completed" && t.status !== "approved").map((t) => (
+                    <option key={t.id} value={t.id}>Chờ: {t.title.slice(0, 32)}</option>
+                  ))}
+                </select>
               </div>
               <button type="submit" disabled={busy || !taskTitle.trim()} className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 font-medium text-white hover:brightness-110 disabled:opacity-50">
                 <Plus size={13} /> Giao việc
               </button>
             </div>
           </form>
+
+          <div className="rounded-xl border border-hairline/40 bg-card p-3 text-xs space-y-2.5">
+            <div className="font-medium text-ink">Ma trận Giao việc Có hướng & Chế độ Bot (Controlled Delegation)</div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+              <input value={linkSourceBot} onChange={(e) => setLinkSourceBot(e.target.value)} placeholder="Bot nguồn (VD: bot-lead)" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+              <input value={linkTargetsText} onChange={(e) => setLinkTargetsText(e.target.value)} placeholder="Bot được nhận (cách nhau dấu phẩy)" className="sm:col-span-2 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+              <button type="button" disabled={busy} onClick={() => void handleSaveDelegationLinks()} className="rounded-lg bg-accent px-3 py-1.5 font-medium text-white">Lưu liên kết giao việc</button>
+            </div>
+            {Object.entries(team?.delegationLinks ?? {}).length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {Object.entries(team?.delegationLinks ?? {}).map(([src, tgts]) => (
+                  <span key={src} className="rounded bg-raised px-2 py-0.5 text-[11px] text-ink-secondary">
+                    <strong className="text-ink">{src}</strong> → {tgts.join(", ") || "(không)"}
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 pt-1 border-t border-hairline/30">
+              <input value={profileBotId} onChange={(e) => setProfileBotId(e.target.value)} placeholder="ID Bot" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+              <input value={profileBotName} onChange={(e) => setProfileBotName(e.target.value)} placeholder="Tên Bot" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+              <select value={profileBotMode} onChange={(e) => setProfileBotMode(e.target.value as "predefined" | "open")} className="rounded-lg border border-hairline/40 bg-inset px-2 py-1.5 text-ink">
+                <option value="predefined">Predefined (Chuẩn Công ty)</option>
+                <option value="open">Open (Linh hoạt)</option>
+              </select>
+              <button type="button" disabled={busy} onClick={() => void handleSaveBotProfile()} className="rounded-lg bg-raised px-3 py-1.5 font-medium text-ink hover:bg-inset">Lưu chế độ Bot</button>
+            </div>
+            {Object.values(team?.botProfiles ?? {}).length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {Object.values(team?.botProfiles ?? {}).map((bp) => (
+                  <span key={bp.botId} className="rounded bg-raised px-2 py-0.5 text-[11px] text-ink-secondary">
+                    {bp.botName} ({bp.botMode}){bp.isSystemBot ? " 🔒 System" : ""}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
 
           <div className="space-y-2">
             {tasks.map((t) => {

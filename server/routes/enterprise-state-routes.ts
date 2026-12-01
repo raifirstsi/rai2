@@ -160,11 +160,13 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       let finalReply = resMsg.outboundReply;
       if (resMsg.allowed && resMsg.reason !== "identity_bound" && deps?.runOmnichannelBotTurn) {
         try {
-          const chCfg = Object.values(gw.getStateMasked().channels).find((c) => c.platform === "telegram" && c.groupId === chatId);
+          const chCfg = gw.findChannelConfig("telegram", chatId, topicId);
+          const epoch = gw.getSessionEpoch("telegram", chatId, topicId);
+          const sessionChannelId = `${chatId}${topicId ? ":" + topicId : ""}${epoch > 0 ? ":e" + epoch : ""}`;
           const aiReply = await deps.runOmnichannelBotTurn({
             botId: chCfg?.botId || "enterprise-group-bot",
             platform: "telegram",
-            channelGroupId: chatId,
+            channelGroupId: sessionChannelId,
             senderEmail: resMsg.senderEmail,
             senderName: body.message?.from?.first_name || body.message?.from?.username || fromId,
             text: resMsg.sanitizedInboundText,
@@ -232,11 +234,13 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       let finalReply = resMsg.outboundReply;
       if (resMsg.allowed && resMsg.reason !== "identity_bound" && deps?.runOmnichannelBotTurn) {
         try {
-          const chCfg = Object.values(gw.getStateMasked().channels).find((c) => c.platform === "zalo" && c.groupId === groupId);
+          const chCfg = gw.findChannelConfig("zalo", groupId);
+          const epoch = gw.getSessionEpoch("zalo", groupId);
+          const sessionChannelId = `${groupId}${epoch > 0 ? ":e" + epoch : ""}`;
           const aiReply = await deps.runOmnichannelBotTurn({
             botId: chCfg?.botId || "enterprise-group-bot",
             platform: "zalo",
-            channelGroupId: groupId,
+            channelGroupId: sessionChannelId,
             senderEmail: resMsg.senderEmail,
             senderName: body.fromName || fromId,
             text: resMsg.sanitizedInboundText,
@@ -989,6 +993,7 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         assignedBotName?: string;
         leadBotId?: string;
         parentTaskId?: string;
+        dependsOnTaskIds?: string[];
         dueAt?: number;
         subtasks?: Array<{ title: string; description?: string; assignedBotId: string; assignedBotName?: string }>;
       };
@@ -1355,6 +1360,23 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
       const contact = getEnterpriseOmnichannelGateway().blockChannelContact(platform, body.externalUserId, body.displayName, body.blocked !== false, actor);
       return json(res, 200, { success: true, contact, omnichannel: getEnterpriseOmnichannelGateway().getStateMasked() });
+    }
+
+    if (method === "GET" && path === "/api/enterprise/omnichannel/sessions") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const gw = getEnterpriseOmnichannelGateway();
+      const masked = gw.getStateMasked();
+      const sessions = Object.values(masked.channels).map((ch) => ({
+        id: ch.id,
+        platform: ch.platform,
+        groupId: ch.groupId,
+        topicId: ch.topicId,
+        groupName: ch.name,
+        botName: ch.botName,
+        epoch: gw.getSessionEpoch(ch.platform, ch.groupId, ch.topicId),
+      }));
+      return json(res, 200, { sessions, sessionEpochs: masked.sessionEpochs ?? {} });
     }
 
     if (method === "POST" && path === "/api/enterprise/omnichannel/sessions/reset") {

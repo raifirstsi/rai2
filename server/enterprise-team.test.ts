@@ -271,4 +271,17 @@ describe("Enterprise Phase 3: Team Orchestrator, DAG Engine & Proactive Escalati
     expect(sysBot.isSystemBot).toBe(true);
     expect(() => orch.upsertBotProfile({ botId: "bot-core", botName: "Core Bot", isSystemBot: false })).toThrow("system_bot_readonly");
   });
+
+  it("auto-unblocks dependent task when prerequisite task is completed", () => {
+    const orch = getEnterpriseTeamOrchestrator();
+    const taskA = orch.createTask({ title: "Task A Prerequisite", assignedBotId: "bot-a", zone: "sales" }, "admin");
+    const taskB = orch.createTask(
+      { title: "Task B Dependent", assignedBotId: "bot-b", zone: "sales", dependsOnTaskIds: [taskA.id] },
+      "admin",
+    );
+    expect(taskB.blockerReason).toContain("waiting_dependencies:");
+    orch.updateTaskProgress(taskA.id, { status: "completed", progressPct: 100 }, "bot-a");
+    const refreshedB = orch.getState().workItems[taskB.id];
+    expect(refreshedB?.blockerReason).toBeUndefined();
+  });
 });

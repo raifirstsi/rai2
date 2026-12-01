@@ -465,6 +465,7 @@ export class EnterpriseTeamOrchestrator {
       assignedBotName?: string;
       leadBotId?: string;
       parentTaskId?: string;
+      dependsOnTaskIds?: string[];
       dueAt?: number;
     },
     actor = "manager",
@@ -510,6 +511,19 @@ export class EnterpriseTeamOrchestrator {
       status: "in_progress",
       progressPct: 0,
       ...(typeof input.dueAt === "number" && Number.isFinite(input.dueAt) ? { dueAt: input.dueAt } : {}),
+      ...(Array.isArray(input.dependsOnTaskIds) && input.dependsOnTaskIds.length > 0
+        ? (() => {
+            const deps = input.dependsOnTaskIds.filter((d) => Boolean(this.state.workItems[d]));
+            const unfinished = deps.filter((d) => {
+              const st = this.state.workItems[d]?.status;
+              return st !== "approved" && st !== "completed";
+            });
+            return {
+              dependsOnTaskIds: deps,
+              ...(unfinished.length > 0 ? { blockerReason: "waiting_dependencies:" + unfinished.join(",") } : {}),
+            };
+          })()
+        : {}),
       createdBy: actor,
       createdAt: now,
       updatedAt: now,
@@ -582,6 +596,9 @@ export class EnterpriseTeamOrchestrator {
     };
     this.state.workItems[taskId] = updated;
     this.rollupParentTaskProgress(updated.parentTaskId, actor);
+    if (nextStatus === "completed" || nextStatus === "approved") {
+      this.unblockDependentTasks(taskId, actor);
+    }
     this.state.updatedAt = now;
     this.saveToDisk();
 
@@ -638,6 +655,9 @@ export class EnterpriseTeamOrchestrator {
     };
     this.state.workItems[taskId] = updated;
     this.rollupParentTaskProgress(updated.parentTaskId, actor);
+    if (decision === "approved") {
+      this.unblockDependentTasks(taskId, actor);
+    }
     // Auto-resolve matching open approval escalations
     for (const esc of Object.values(this.state.escalations)) {
       if (esc.relatedTaskId === taskId && esc.status === "open") {
@@ -672,6 +692,25 @@ export class EnterpriseTeamOrchestrator {
       }
     }
     return structuredClone(updated);
+  }
+
+  private unblockDependentTasks(completedTaskId: string, actor: string): void {
+    const now = Date.now();
+    for (const item of Object.values(this.state.workItems)) {
+      if (!item.dependsOnTaskIds?.includes(completedTaskId)) continue;
+      const unfinished = item.dependsOnTaskIds.filter((d) => {
+        const st = this.state.workItems[d]?.status;
+        return st !== "approved" && st !== "completed";
+      });
+      if (unfinished.length === 0 && item.blockerReason?.startsWith("waiting_dependencies:")) {
+        delete item.blockerReason;
+        item.updatedAt = now;
+        getWorkspaceAuditLedger().append("default", actor, "enterprise.task_dependencies_unblocked", {
+          taskId: item.id,
+          unblockedByTaskId: completedTaskId,
+        });
+      }
+    }
   }
 
   private rollupParentTaskProgress(parentId: string | undefined, actor: string): void {

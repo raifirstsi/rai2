@@ -261,4 +261,40 @@ describe("Enterprise Phase 4: Omnichannel (Zalo, Telegram, WhatsApp, Discord), O
     expect(epoch).toBe(1);
     expect(gw.getStateMasked().syncEvents).toHaveLength(0);
   });
+
+  it("findChannelConfig routes distinct Telegram topics to distinct botIds and increments session epoch on reset", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-omni-topic-"));
+    dirs.push(dir);
+    const gw = new EnterpriseOmnichannelGateway(dir);
+    gw.upsertChannel({
+      platform: "telegram",
+      name: "Topic Sales",
+      groupId: "-100999888",
+      topicId: "101",
+      botId: "bot-sales-topic",
+      botName: "Sales Bot",
+      scopeZone: "sales",
+      maxChannelTier: "internal",
+      allowExternalGuests: true,
+      enabled: true,
+    });
+    gw.upsertChannel({
+      platform: "telegram",
+      name: "Topic HR",
+      groupId: "-100999888",
+      topicId: "202",
+      botId: "bot-hr-topic",
+      botName: "HR Bot",
+      scopeZone: "hr",
+      maxChannelTier: "internal",
+      allowExternalGuests: true,
+      enabled: true,
+    });
+    expect(gw.findChannelConfig("telegram", "-100999888", "101")?.botId).toBe("bot-sales-topic");
+    expect(gw.findChannelConfig("telegram", "-100999888", "202")?.botId).toBe("bot-hr-topic");
+    expect(gw.getSessionEpoch("telegram", "-100999888", "101")).toBe(0);
+    gw.resetChannelSession("telegram", "-100999888", "101", "admin");
+    expect(gw.getSessionEpoch("telegram", "-100999888", "101")).toBe(1);
+    expect(gw.getSessionEpoch("telegram", "-100999888", "202")).toBe(0);
+  });
 });

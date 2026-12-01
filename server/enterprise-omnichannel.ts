@@ -408,10 +408,11 @@ export class EnterpriseOmnichannelGateway {
     const groupId = input.groupId.trim().slice(0, 120);
     if (!name || !groupId) throw new Error("Channel name and groupId are required");
 
+    const cleanTopicId = input.topicId?.trim() || "";
     const existing = input.id
       ? this.state.channels[input.id]
       : Object.values(this.state.channels).find(
-          (c) => c.platform === input.platform && c.groupId === groupId,
+          (c) => c.platform === input.platform && c.groupId === groupId && (c.topicId ?? "") === cleanTopicId,
         );
     const now = Date.now();
     const cfg: OmnichannelGroupConfig = {
@@ -628,6 +629,26 @@ export class EnterpriseOmnichannelGateway {
     return structuredClone(rec);
   }
 
+  public findChannelConfig(platform: ChannelPlatform, groupId: string, topicId?: string): OmnichannelGroupConfig | undefined {
+    const cleanGroup = groupId.trim();
+    const cleanTopic = topicId?.trim();
+    return (
+      (cleanTopic
+        ? Object.values(this.state.channels).find(
+            (c) => c.platform === platform && c.groupId === cleanGroup && c.topicId === cleanTopic && c.enabled,
+          )
+        : undefined) ??
+      Object.values(this.state.channels).find(
+        (c) => c.platform === platform && c.groupId === cleanGroup && !c.topicId && c.enabled,
+      )
+    );
+  }
+
+  public getSessionEpoch(platform: ChannelPlatform, groupId: string, topicId?: string): number {
+    const key = `${platform}:${groupId.trim()}${topicId?.trim() ? ":" + topicId.trim() : ""}`;
+    return (this.state.sessionEpochs ?? {})[key] ?? 0;
+  }
+
   public resetChannelSession(platform: ChannelPlatform, groupId: string, topicId?: string, actor = "admin"): number {
     const key = `${platform}:${groupId.trim()}${topicId ? ":" + topicId.trim() : ""}`;
     const nextEpoch = ((this.state.sessionEpochs ??= {})[key] ?? 0) + 1;
@@ -665,15 +686,7 @@ export class EnterpriseOmnichannelGateway {
   } {
     const rawText = input.messageText.trim();
     const cleanTopic = input.topicId?.trim();
-    const channel =
-      (cleanTopic
-        ? Object.values(this.state.channels).find(
-            (c) => c.platform === input.platform && c.groupId === input.channelGroupId.trim() && c.topicId === cleanTopic && c.enabled,
-          )
-        : undefined) ??
-      Object.values(this.state.channels).find(
-        (c) => c.platform === input.platform && c.groupId === input.channelGroupId.trim() && !c.topicId && c.enabled,
-      );
+    const channel = this.findChannelConfig(input.platform, input.channelGroupId, cleanTopic);
     if (!channel) {
       return {
         allowed: false,
@@ -781,6 +794,28 @@ export class EnterpriseOmnichannelGateway {
           (r) => r.platform === input.platform && r.externalUserId === input.externalUserId && r.status === "pending",
         );
         if (!existingReq) {
+          const allReqs = Object.values(this.state.pairingRequests);
+          const pendingCount = allReqs.filter((r) => r.status === "pending").length;
+          if (pendingCount >= 200) {
+            return {
+              allowed: false,
+              reason: "pairing_queue_full",
+              effectiveTier: "public",
+              isGuestMode: true,
+              sanitizedInboundText: "",
+              outboundReply: "⏳ Hàng đợi phê duyệt đang đầy, vui lòng liên hệ Quản trị viên.",
+            };
+          }
+          // Prune oldest resolved requests if total exceeds 400
+          if (allReqs.length > 400) {
+            allReqs
+              .filter((r) => r.status !== "pending")
+              .sort((a, b) => a.createdAt - b.createdAt)
+              .slice(0, allReqs.length - 300)
+              .forEach((r) => {
+                delete this.state.pairingRequests![r.id];
+              });
+          }
           const reqId = makeId("pair");
           (this.state.pairingRequests ??= {})[reqId] = {
             id: reqId,
@@ -793,17 +828,28 @@ export class EnterpriseOmnichannelGateway {
             status: "pending",
             createdAt: nowTs,
           };
+          const contacts = (this.state.channelContacts ??= {});
+          const contactList = Object.values(contacts);
+          if (contactList.length >= 2000) {
+            contactList
+              .filter((c) => c.role === "pending")
+              .sort((a, b) => a.updatedAt - b.updatedAt)
+              .slice(0, 200)
+              .forEach((c) => {
+                delete contacts[c.key];
+              });
+          }
+          contacts[cKey] = {
+            key: cKey,
+            platform: input.platform,
+            externalUserId: input.externalUserId,
+            displayName: input.externalDisplayName?.trim() || contactRec?.displayName || input.externalUserId,
+            role: "pending",
+            lastGroupId: channel.groupId,
+            updatedAt: nowTs,
+          };
+          this.saveToDisk();
         }
-        (this.state.channelContacts ??= {})[cKey] = {
-          key: cKey,
-          platform: input.platform,
-          externalUserId: input.externalUserId,
-          displayName: input.externalDisplayName?.trim() || contactRec?.displayName || input.externalUserId,
-          role: "pending",
-          lastGroupId: channel.groupId,
-          updatedAt: nowTs,
-        };
-        this.saveToDisk();
         return {
           allowed: false,
           reason: "pairing_pending",
