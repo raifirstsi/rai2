@@ -188,4 +188,77 @@ describe("Enterprise Phase 4: Omnichannel (Zalo, Telegram, WhatsApp, Discord), O
     expect(gw.checkWebhookRateLimit("zalo:grp-1", 2)).toBe(true);
     expect(gw.checkWebhookRateLimit("zalo:grp-1", 2)).toBe(false);
   });
+
+  it("supports Telegram Forum Topics, @mention filtering, admin_approve Pairing, contact blocking & session reset", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-omni-batch1-"));
+    dirs.push(dir);
+    const gw = new EnterpriseOmnichannelGateway(dir);
+
+    gw.upsertChannel({
+      platform: "telegram",
+      name: "Topic Kinh Doanh",
+      groupId: "-100999",
+      topicId: "42",
+      scopeZone: "Zone 3",
+      maxChannelTier: "internal",
+      replyMode: "mention_only",
+      botMentions: ["@TuvanAI"],
+      pairingMode: "admin_approve",
+    });
+
+    // Ignored when not @mentioned
+    const chatty = gw.processInboundMessage({
+      platform: "telegram",
+      channelGroupId: "-100999",
+      topicId: "42",
+      externalUserId: "guest-77",
+      externalDisplayName: "Khách Mới",
+      messageText: "Hôm nay trời đẹp quá",
+    });
+    expect(chatty.allowed).toBe(false);
+    expect(chatty.reason).toBe("mention_required");
+
+    // First @mention creates pending pairing request
+    const pair1 = gw.processInboundMessage({
+      platform: "telegram",
+      channelGroupId: "-100999",
+      topicId: "42",
+      externalUserId: "guest-77",
+      externalDisplayName: "Khách Mới",
+      messageText: "@TuvanAI cho xin bảng giá",
+    });
+    expect(pair1.allowed).toBe(false);
+    expect(pair1.reason).toBe("pairing_pending");
+
+    const reqId = Object.keys(gw.getStateMasked().pairingRequests)[0]!;
+    gw.approvePairingRequest(reqId, "approved", "ceo@tmv.vn");
+
+    const afterApprove = gw.processInboundMessage({
+      platform: "telegram",
+      channelGroupId: "-100999",
+      topicId: "42",
+      externalUserId: "guest-77",
+      externalDisplayName: "Khách Mới",
+      messageText: "@TuvanAI cho xin bảng giá",
+      simulatedReply: "Dạ đây là bảng giá công khai ạ",
+    });
+    expect(afterApprove.allowed).toBe(true);
+    expect(afterApprove.effectiveTier).toBe("public");
+
+    // Block contact immediately stops future messages
+    gw.blockChannelContact("telegram", "guest-77", "Khách Mới", true, "ceo@tmv.vn");
+    const blocked = gw.processInboundMessage({
+      platform: "telegram",
+      channelGroupId: "-100999",
+      topicId: "42",
+      externalUserId: "guest-77",
+      messageText: "@TuvanAI alo",
+    });
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.reason).toBe("contact_blocked");
+
+    const epoch = gw.resetChannelSession("telegram", "-100999", "42", "ceo@tmv.vn");
+    expect(epoch).toBe(1);
+    expect(gw.getStateMasked().syncEvents).toHaveLength(0);
+  });
 });

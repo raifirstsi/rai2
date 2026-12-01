@@ -121,7 +121,8 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
           text?: string;
           chat?: { id?: number | string };
           from?: { id?: number | string; username?: string; first_name?: string };
-          reply_to_message?: { message_id?: number };
+          message_thread_id?: number;
+          reply_to_message?: { message_id?: number; from?: { is_bot?: boolean } };
         };
       };
       const chatId = body.message?.chat?.id !== undefined ? String(body.message.chat.id) : "";
@@ -144,9 +145,13 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         return json(res, 200, { ok: true, duplicate: true });
       }
       const msgId = body.message?.message_id !== undefined ? String(body.message.message_id) : undefined;
+      const topicId = body.message?.message_thread_id !== undefined ? String(body.message.message_thread_id) : undefined;
+      const isReplyToBot = Boolean(body.message?.reply_to_message?.from?.is_bot);
       const resMsg = gw.processInboundMessage({
         platform: "telegram",
         channelGroupId: chatId,
+        topicId,
+        isReplyToBot,
         externalUserId: fromId,
         externalDisplayName: body.message?.from?.first_name || body.message?.from?.username || fromId,
         messageText: text,
@@ -181,7 +186,7 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         } catch {}
       }
       if (secCheck.telegramBotToken && finalReply) {
-        void gw.dispatchTelegramReply(secCheck.telegramBotToken, chatId, finalReply, msgId);
+        void gw.dispatchTelegramReply(secCheck.telegramBotToken, chatId, finalReply, msgId, topicId);
       }
       return json(res, 200, { ok: true, result: resMsg });
     }
@@ -1191,6 +1196,10 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         scopeZone?: string;
         maxChannelTier?: DataClassificationTier;
         allowExternalGuests?: boolean;
+        topicId?: string;
+        replyMode?: "always" | "mention_only";
+        botMentions?: string[];
+        pairingMode?: "strict_block" | "admin_approve";
         telegramBotToken?: string;
         discordWebhookUrl?: string;
         webhookSecret?: string;
@@ -1211,6 +1220,10 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
           scopeZone: body.scopeZone,
           maxChannelTier: body.maxChannelTier,
           allowExternalGuests: body.allowExternalGuests,
+          topicId: body.topicId,
+          replyMode: body.replyMode,
+          botMentions: body.botMentions,
+          pairingMode: body.pairingMode,
           telegramBotToken: body.telegramBotToken,
           discordWebhookUrl: body.discordWebhookUrl,
           webhookSecret: body.webhookSecret,
@@ -1317,6 +1330,69 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
     }
 
     // ── Phase 5: Per-Tenant Envelope Encryption, Key Rotation, Open Export & CEO Console ──
+
+    if (method === "POST" && path === "/api/enterprise/omnichannel/pairing/review") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { requestId?: string; decision?: "approved" | "rejected" };
+      if (!body.requestId || (body.decision !== "approved" && body.decision !== "rejected")) {
+        return json(res, 400, { error: "requestId and decision (approved|rejected) are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const updated = getEnterpriseOmnichannelGateway().approvePairingRequest(body.requestId, body.decision, actor);
+      if (!updated) return json(res, 404, { error: "pairing request not found" });
+      return json(res, 200, { success: true, request: updated, omnichannel: getEnterpriseOmnichannelGateway().getStateMasked() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/omnichannel/contacts/block") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { platform?: ChannelPlatform; externalUserId?: string; displayName?: string; blocked?: boolean };
+      if (!body.platform || !body.externalUserId?.trim()) {
+        return json(res, 400, { error: "platform and externalUserId are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const contact = getEnterpriseOmnichannelGateway().blockChannelContact(body.platform, body.externalUserId, body.displayName, body.blocked !== false, actor);
+      return json(res, 200, { success: true, contact, omnichannel: getEnterpriseOmnichannelGateway().getStateMasked() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/omnichannel/sessions/reset") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { platform?: ChannelPlatform; groupId?: string; topicId?: string };
+      if (!body.platform || !body.groupId?.trim()) {
+        return json(res, 400, { error: "platform and groupId are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const epoch = getEnterpriseOmnichannelGateway().resetChannelSession(body.platform, body.groupId, body.topicId, actor);
+      return json(res, 200, { success: true, epoch, omnichannel: getEnterpriseOmnichannelGateway().getStateMasked() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/team/delegation-links") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { sourceBotId?: string; targetBotIds?: string[] };
+      if (!body.sourceBotId?.trim() || !Array.isArray(body.targetBotIds)) {
+        return json(res, 400, { error: "sourceBotId and targetBotIds array are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const links = getEnterpriseTeamOrchestrator().setDelegationLinks(body.sourceBotId, body.targetBotIds, actor);
+      return json(res, 200, { success: true, targetBotIds: links, team: getEnterpriseTeamOrchestrator().getState() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/team/approvals/resolve") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { approvalId?: string; decision?: "approved" | "rejected" };
+      if (!body.approvalId || (body.decision !== "approved" && body.decision !== "rejected")) {
+        return json(res, 400, { error: "approvalId and decision are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const updated = getEnterpriseTeamOrchestrator().resolvePendingApproval(body.approvalId, body.decision, actor);
+      if (!updated) return json(res, 404, { error: "approval not found" });
+      return json(res, 200, { success: true, approval: updated, team: getEnterpriseTeamOrchestrator().getState() });
+    }
+
     if (method === "GET" && path === "/api/enterprise/ceo-console") {
       if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
       if (requireEnterpriseVip(res, json)) return;

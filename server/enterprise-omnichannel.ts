@@ -24,6 +24,10 @@ export interface OmnichannelGroupConfig {
   scopeZone: string;
   maxChannelTier: DataClassificationTier;
   allowExternalGuests: boolean;
+  topicId?: string;
+  replyMode?: "always" | "mention_only";
+  botMentions?: string[];
+  pairingMode?: "strict_block" | "admin_approve";
   telegramBotToken?: string;
   discordWebhookUrl?: string;
   webhookSecret?: string;
@@ -71,11 +75,38 @@ export interface OmnichannelSyncEvent {
   createdAt: number;
 }
 
+export interface OmnichannelPairingRequest {
+  id: string;
+  platform: ChannelPlatform;
+  groupId: string;
+  topicId?: string;
+  externalUserId: string;
+  displayName: string;
+  firstMessage: string;
+  status: "pending" | "approved" | "rejected";
+  createdAt: number;
+  resolvedBy?: string;
+  resolvedAt?: number;
+}
+
+export interface OmnichannelContactRecord {
+  key: string;
+  platform: ChannelPlatform;
+  externalUserId: string;
+  displayName: string;
+  role: "internal" | "approved" | "pending" | "blocked";
+  lastGroupId?: string;
+  updatedAt: number;
+}
+
 export interface OmnichannelState {
   channels: Record<string, OmnichannelGroupConfig>;
   otps: Record<string, BindingOtpChallenge>;
   bindings: Record<string, VerifiedIdentityBinding>;
   syncEvents: OmnichannelSyncEvent[];
+  pairingRequests?: Record<string, OmnichannelPairingRequest>;
+  channelContacts?: Record<string, OmnichannelContactRecord>;
+  sessionEpochs?: Record<string, number>;
   updatedAt: number;
 }
 
@@ -166,6 +197,9 @@ export class EnterpriseOmnichannelGateway {
     this.filePath = join(baseDir, "enterprise-omnichannel.json");
     this.encKey = deriveOmniKey(this.filePath);
     this.state = this.loadFromDisk();
+    this.state.pairingRequests ??= {};
+    this.state.channelContacts ??= {};
+    this.state.sessionEpochs ??= {};
   }
 
   private loadFromDisk(): OmnichannelState {
@@ -293,7 +327,7 @@ export class EnterpriseOmnichannelGateway {
     return true;
   }
 
-  public async dispatchTelegramReply(token: string, chatId: string, text: string, replyToMessageId?: string): Promise<void> {
+  public async dispatchTelegramReply(token: string, chatId: string, text: string, replyToMessageId?: string, topicId?: string): Promise<void> {
     try {
       await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
         method: "POST",
@@ -302,6 +336,7 @@ export class EnterpriseOmnichannelGateway {
           chat_id: chatId,
           text: text.slice(0, 4000),
           ...(replyToMessageId && /^\d+$/.test(replyToMessageId) ? { reply_to_message_id: Number(replyToMessageId) } : {}),
+          ...(topicId && /^\d+$/.test(topicId) ? { message_thread_id: Number(topicId) } : {}),
         }),
       });
     } catch {
@@ -355,6 +390,10 @@ export class EnterpriseOmnichannelGateway {
       scopeZone?: string;
       maxChannelTier?: DataClassificationTier;
       allowExternalGuests?: boolean;
+      topicId?: string;
+      replyMode?: "always" | "mention_only";
+      botMentions?: string[];
+      pairingMode?: "strict_block" | "admin_approve";
       telegramBotToken?: string;
       discordWebhookUrl?: string;
       webhookSecret?: string;
@@ -388,6 +427,10 @@ export class EnterpriseOmnichannelGateway {
           ? input.maxChannelTier
           : (existing?.maxChannelTier ?? "zone"),
       allowExternalGuests: input.allowExternalGuests ?? existing?.allowExternalGuests ?? false,
+      ...(input.topicId?.trim() ? { topicId: input.topicId.trim() } : existing?.topicId ? { topicId: existing.topicId } : {}),
+      replyMode: input.replyMode ?? existing?.replyMode ?? "always",
+      ...(Array.isArray(input.botMentions) ? { botMentions: input.botMentions.map((m) => m.trim()).filter(Boolean) } : existing?.botMentions ? { botMentions: existing.botMentions } : {}),
+      pairingMode: input.pairingMode ?? existing?.pairingMode ?? "strict_block",
       ...(input.telegramBotToken?.trim()
         ? { telegramBotToken: sealSecret(input.telegramBotToken.trim(), this.encKey) }
         : existing?.telegramBotToken
@@ -524,9 +567,86 @@ export class EnterpriseOmnichannelGateway {
    * - Blocks offboarded employees & enforces Confused-Deputy lockdown for external guests
    * - Runs Inbound DLP + Outbound Censorship + records bidirectional sync event
    */
+
+  public approvePairingRequest(
+    requestId: string,
+    decision: "approved" | "rejected",
+    actor = "admin",
+  ): OmnichannelPairingRequest | null {
+    const req = (this.state.pairingRequests ??= {})[requestId];
+    if (!req) return null;
+    const now = Date.now();
+    req.status = decision;
+    req.resolvedBy = actor;
+    req.resolvedAt = now;
+    const cKey = bindingKey(req.platform, req.externalUserId);
+    (this.state.channelContacts ??= {})[cKey] = {
+      key: cKey,
+      platform: req.platform,
+      externalUserId: req.externalUserId,
+      displayName: req.displayName,
+      role: decision === "approved" ? "approved" : "blocked",
+      lastGroupId: req.groupId,
+      updatedAt: now,
+    };
+    this.state.updatedAt = now;
+    this.saveToDisk();
+    getWorkspaceAuditLedger().append("default", actor, `enterprise.omnichannel_pairing_${decision}`, {
+      requestId,
+      platform: req.platform,
+      externalUserId: req.externalUserId,
+    });
+    return structuredClone(req);
+  }
+
+  public blockChannelContact(
+    platform: ChannelPlatform,
+    externalUserId: string,
+    displayName = "",
+    blocked = true,
+    actor = "admin",
+  ): OmnichannelContactRecord {
+    const now = Date.now();
+    const cKey = bindingKey(platform, externalUserId);
+    const prev = (this.state.channelContacts ??= {})[cKey];
+    const rec: OmnichannelContactRecord = {
+      key: cKey,
+      platform,
+      externalUserId: externalUserId.trim(),
+      displayName: displayName.trim() || prev?.displayName || externalUserId.trim(),
+      role: blocked ? "blocked" : "approved",
+      lastGroupId: prev?.lastGroupId,
+      updatedAt: now,
+    };
+    (this.state.channelContacts ??= {})[cKey] = rec;
+    this.state.updatedAt = now;
+    this.saveToDisk();
+    getWorkspaceAuditLedger().append("default", actor, blocked ? "enterprise.omnichannel_contact_blocked" : "enterprise.omnichannel_contact_unblocked", {
+      platform,
+      externalUserId: rec.externalUserId,
+    });
+    return structuredClone(rec);
+  }
+
+  public resetChannelSession(platform: ChannelPlatform, groupId: string, topicId?: string, actor = "admin"): number {
+    const key = `${platform}:${groupId.trim()}${topicId ? ":" + topicId.trim() : ""}`;
+    const nextEpoch = ((this.state.sessionEpochs ??= {})[key] ?? 0) + 1;
+    (this.state.sessionEpochs ??= {})[key] = nextEpoch;
+    this.state.syncEvents = this.state.syncEvents.filter((e) => !(e.platform === platform && e.groupId === groupId.trim()));
+    this.state.updatedAt = Date.now();
+    this.saveToDisk();
+    getWorkspaceAuditLedger().append("default", actor, "enterprise.omnichannel_session_reset", {
+      sessionKey: key,
+      epoch: nextEpoch,
+    });
+    return nextEpoch;
+  }
+
   public processInboundMessage(input: {
     platform: ChannelPlatform;
     channelGroupId: string;
+    topicId?: string;
+    isReplyToBot?: boolean;
     externalUserId: string;
     externalDisplayName?: string;
     messageText: string;
@@ -544,9 +664,16 @@ export class EnterpriseOmnichannelGateway {
     syncEvent?: OmnichannelSyncEvent;
   } {
     const rawText = input.messageText.trim();
-    const channel = Object.values(this.state.channels).find(
-      (c) => c.platform === input.platform && c.groupId === input.channelGroupId.trim() && c.enabled,
-    );
+    const cleanTopic = input.topicId?.trim();
+    const channel =
+      (cleanTopic
+        ? Object.values(this.state.channels).find(
+            (c) => c.platform === input.platform && c.groupId === input.channelGroupId.trim() && c.topicId === cleanTopic && c.enabled,
+          )
+        : undefined) ??
+      Object.values(this.state.channels).find(
+        (c) => c.platform === input.platform && c.groupId === input.channelGroupId.trim() && !c.topicId && c.enabled,
+      );
     if (!channel) {
       return {
         allowed: false,
@@ -574,6 +701,38 @@ export class EnterpriseOmnichannelGateway {
         sanitizedInboundText: rawText,
         outboundReply: reply,
       };
+    }
+
+    this.state.pairingRequests ??= {};
+    this.state.channelContacts ??= {};
+    this.state.sessionEpochs ??= {};
+    const cKey = bindingKey(input.platform, input.externalUserId);
+    const contactRec = (this.state.channelContacts ??= {})[cKey];
+    if (contactRec?.role === "blocked") {
+      return {
+        allowed: false,
+        reason: "contact_blocked",
+        effectiveTier: "public",
+        isGuestMode: true,
+        sanitizedInboundText: "",
+        outboundReply: "",
+      };
+    }
+
+    if (channel.replyMode === "mention_only" && !input.isReplyToBot) {
+      const mentions = (channel.botMentions && channel.botMentions.length > 0) ? channel.botMentions : [`@${channel.botName}`];
+      const lowerText = rawText.toLowerCase();
+      const mentioned = mentions.some((m) => m && lowerText.includes(m.toLowerCase()));
+      if (!mentioned) {
+        return {
+          allowed: false,
+          reason: "mention_required",
+          effectiveTier: "public",
+          isGuestMode: true,
+          sanitizedInboundText: "",
+          outboundReply: "",
+        };
+      }
     }
 
     const gov = getEnterpriseGovernanceStore().getState();
@@ -614,7 +773,46 @@ export class EnterpriseOmnichannelGateway {
     }
 
     const isGuestMode = !emp;
-    if (isGuestMode && !channel.allowExternalGuests) {
+    const isApprovedPairingContact = contactRec?.role === "approved";
+    if (isGuestMode && !channel.allowExternalGuests && !isApprovedPairingContact) {
+      if (channel.pairingMode === "admin_approve") {
+        const nowTs = Date.now();
+        const existingReq = Object.values(this.state.pairingRequests).find(
+          (r) => r.platform === input.platform && r.externalUserId === input.externalUserId && r.status === "pending",
+        );
+        if (!existingReq) {
+          const reqId = makeId("pair");
+          (this.state.pairingRequests ??= {})[reqId] = {
+            id: reqId,
+            platform: input.platform,
+            groupId: channel.groupId,
+            ...(cleanTopic ? { topicId: cleanTopic } : {}),
+            externalUserId: input.externalUserId,
+            displayName: input.externalDisplayName?.trim() || input.externalUserId,
+            firstMessage: rawText.slice(0, 300),
+            status: "pending",
+            createdAt: nowTs,
+          };
+        }
+        (this.state.channelContacts ??= {})[cKey] = {
+          key: cKey,
+          platform: input.platform,
+          externalUserId: input.externalUserId,
+          displayName: input.externalDisplayName?.trim() || contactRec?.displayName || input.externalUserId,
+          role: "pending",
+          lastGroupId: channel.groupId,
+          updatedAt: nowTs,
+        };
+        this.saveToDisk();
+        return {
+          allowed: false,
+          reason: "pairing_pending",
+          effectiveTier: "public",
+          isGuestMode: true,
+          sanitizedInboundText: "",
+          outboundReply: "⏳ Tài khoản của bạn đang chờ Quản trị viên phê duyệt để trò chuyện với Trợ lý AI.",
+        };
+      }
       getWorkspaceAuditLedger().append("default", input.externalUserId, "enterprise.omnichannel_guest_blocked", {
         platform: input.platform,
         groupId: channel.groupId,
@@ -628,6 +826,16 @@ export class EnterpriseOmnichannelGateway {
         outboundReply: "",
       };
     }
+
+    (this.state.channelContacts ??= {})[cKey] = {
+      key: cKey,
+      platform: input.platform,
+      externalUserId: input.externalUserId,
+      displayName: input.externalDisplayName?.trim() || emp?.name || contactRec?.displayName || input.externalUserId,
+      role: emp ? "internal" : isApprovedPairingContact ? "approved" : "pending",
+      lastGroupId: channel.groupId,
+      updatedAt: Date.now(),
+    };
 
     if (
       emp &&

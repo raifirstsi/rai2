@@ -69,6 +69,7 @@ interface TeamState {
   workflows: Record<string, DagWorkflow>;
   dagRuns: Record<string, DagRun>;
   escalations: Record<string, EscalationCard>;
+  pendingApprovals?: Record<string, { id: string; kind: string; title: string; detail: string; requestedBy: string; status: string }>;
   reminders: Record<string, ReminderRule>;
 }
 
@@ -333,6 +334,23 @@ export function EnterpriseTeamPanel() {
   const openEscCount = escalations.filter((e) => e.status === "open").length;
   const reminders = Object.values(team?.reminders ?? {});
 
+  const handleResolvePendingApproval = async (approvalId: string, decision: "approved" | "rejected") => {
+    setBusy(true);
+    try {
+      const resp = await fetch("/api/enterprise/team/approvals/resolve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approvalId, decision }),
+      });
+      if (resp.ok) {
+        setMsg(decision === "approved" ? "Đã phê duyệt yêu cầu." : "Đã từ chối yêu cầu.");
+        await loadTeam();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2">
@@ -364,6 +382,27 @@ export function EnterpriseTeamPanel() {
       </div>
 
       {msg && <div className="rounded-lg bg-emerald-500/10 px-3 py-2 text-xs text-emerald-600 dark:text-emerald-400">{msg}</div>}
+      
+      {Object.values(team?.pendingApprovals ?? {}).some((a) => a.status === "pending") && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-xs space-y-2">
+          <div className="font-semibold text-ink">Yêu cầu Chờ sếp duyệt</div>
+          {Object.values(team?.pendingApprovals ?? {})
+            .filter((a) => a.status === "pending")
+            .map((a) => (
+              <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-card p-2.5 border border-hairline/40">
+                <div className="min-w-0">
+                  <div className="font-medium text-ink">{a.title}</div>
+                  <div className="text-[11px] text-ink-secondary truncate">{a.detail}</div>
+                </div>
+                <div className="flex gap-1.5 shrink-0">
+                  <button type="button" disabled={busy} onClick={() => void handleResolvePendingApproval(a.id, "approved")} className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] text-white">Duyệt</button>
+                  <button type="button" disabled={busy} onClick={() => void handleResolvePendingApproval(a.id, "rejected")} className="rounded bg-rose-600 px-2.5 py-1 text-[11px] text-white">Từ chối</button>
+                </div>
+              </div>
+            ))}
+        </div>
+      )}
+
       {err && <div className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">{err}</div>}
 
       {subTab === "tasks" && (

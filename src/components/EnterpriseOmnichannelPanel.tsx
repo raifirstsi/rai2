@@ -13,6 +13,9 @@ interface ChannelCfg {
   scopeZone: string;
   maxChannelTier: Tier;
   allowExternalGuests: boolean;
+  topicId?: string;
+  replyMode?: "always" | "mention_only";
+  pairingMode?: "strict_block" | "admin_approve";
   telegramBotToken?: string;
 }
 
@@ -40,6 +43,8 @@ interface OmnichannelState {
   channels: Record<string, ChannelCfg>;
   bindings: Record<string, BindingItem>;
   syncEvents: SyncEvent[];
+  pairingRequests?: Record<string, { id: string; platform: Platform; groupId: string; externalUserId: string; displayName: string; firstMessage: string; status: string }>;
+  channelContacts?: Record<string, { key: string; platform: Platform; externalUserId: string; displayName: string; role: string }>;
 }
 
 export function EnterpriseOmnichannelPanel() {
@@ -56,6 +61,9 @@ export function EnterpriseOmnichannelPanel() {
   const [scopeZone, setScopeZone] = useState("Zone 3");
   const [maxTier, setMaxTier] = useState<Tier>("zone");
   const [allowGuests, setAllowGuests] = useState(false);
+  const [topicId, setTopicId] = useState("");
+  const [replyMode, setReplyMode] = useState<"always" | "mention_only">("always");
+  const [pairingMode, setPairingMode] = useState<"strict_block" | "admin_approve">("strict_block");
   const [tgToken, setTgToken] = useState("");
   const [tgWebhookSecret, setTgWebhookSecret] = useState("");
 
@@ -107,6 +115,9 @@ export function EnterpriseOmnichannelPanel() {
           scopeZone,
           maxChannelTier: maxTier,
           allowExternalGuests: allowGuests,
+          topicId: topicId.trim() || undefined,
+          replyMode,
+          pairingMode,
           telegramBotToken: platform === "telegram" ? tgToken : undefined,
           webhookSecret: platform === "telegram" || platform === "zalo" ? tgWebhookSecret : undefined,
         }),
@@ -122,6 +133,58 @@ export function EnterpriseOmnichannelPanel() {
       setTgToken("");
       setTgWebhookSecret("");
       setMsg(`Đã kết nối nhóm ${platform.toUpperCase()} với trần dữ liệu ${maxTier}.`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+
+  const handlePairingReview = async (requestId: string, decision: "approved" | "rejected") => {
+    setBusy(true);
+    try {
+      const resp = await fetch("/api/enterprise/omnichannel/pairing/review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requestId, decision }),
+      });
+      if (resp.ok) {
+        setMsg(decision === "approved" ? "Đã duyệt người dùng vào kênh." : "Đã từ chối yêu cầu.");
+        await loadOmni();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBlockContact = async (p: Platform, externalUserId: string, displayName: string, blocked: boolean) => {
+    setBusy(true);
+    try {
+      const resp = await fetch("/api/enterprise/omnichannel/contacts/block", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ platform: p, externalUserId, displayName, blocked }),
+      });
+      if (resp.ok) {
+        setMsg(blocked ? "Đã chặn người dùng này." : "Đã mở chặn người dùng.");
+        await loadOmni();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetSession = async (p: Platform, gid: string, tid?: string) => {
+    setBusy(true);
+    try {
+      const resp = await fetch("/api/enterprise/omnichannel/sessions/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ platform: p, groupId: gid, topicId: tid }),
+      });
+      if (resp.ok) {
+        setMsg("Đã làm mới ngữ cảnh phiên chat.");
+        await loadOmni();
+      }
     } finally {
       setBusy(false);
     }
@@ -294,6 +357,17 @@ export function EnterpriseOmnichannelPanel() {
                 {(platform === "telegram" || platform === "zalo") && (
                   <input value={tgWebhookSecret} onChange={(e) => setTgWebhookSecret(e.target.value)} placeholder="Webhook Secret (bảo mật)" className="w-40 rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-ink" />
                 )}
+                {platform === "telegram" && (
+                  <input value={topicId} onChange={(e) => setTopicId(e.target.value)} placeholder="ID Topic (tùy chọn)" className="w-32 rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-ink" />
+                )}
+                <select value={replyMode} onChange={(e) => setReplyMode(e.target.value as "always" | "mention_only")} className="rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-ink">
+                  <option value="always">Trả lời mọi tin nhắn</option>
+                  <option value="mention_only">Chỉ trả lời khi @gọi tên</option>
+                </select>
+                <select value={pairingMode} onChange={(e) => setPairingMode(e.target.value as "strict_block" | "admin_approve")} className="rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-ink">
+                  <option value="strict_block">Chặn người lạ</option>
+                  <option value="admin_approve">Người lạ chờ sếp duyệt</option>
+                </select>
                 <label className="flex items-center gap-1.5 text-ink-secondary">
                   <input type="checkbox" checked={allowGuests} onChange={(e) => setAllowGuests(e.target.checked)} />
                   Cho phép khách lạ (khóa ở mức Public)
@@ -313,16 +387,67 @@ export function EnterpriseOmnichannelPanel() {
             </div>
           </form>
 
+
+          {Object.values(omni?.pairingRequests ?? {}).some((r) => r.status === "pending") && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-xs space-y-2">
+              <div className="font-medium text-ink">Người dùng mới chờ duyệt vào nhóm</div>
+              {Object.values(omni?.pairingRequests ?? {})
+                .filter((r) => r.status === "pending")
+                .map((r) => (
+                  <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-card p-2 border border-hairline/40">
+                    <div>
+                      <strong>{r.displayName}</strong> ({r.platform.toUpperCase()}) · &ldquo;{r.firstMessage}&rdquo;
+                    </div>
+                    <div className="flex gap-1.5">
+                      <button type="button" disabled={busy} onClick={() => void handlePairingReview(r.id, "approved")} className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] text-white">Duyệt</button>
+                      <button type="button" disabled={busy} onClick={() => void handlePairingReview(r.id, "rejected")} className="rounded bg-rose-600 px-2.5 py-1 text-[11px] text-white">Từ chối</button>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
+
+          {Object.values(omni?.channelContacts ?? {}).length > 0 && (
+            <div className="rounded-xl border border-hairline/40 bg-card p-3 text-xs space-y-1.5">
+              <div className="font-medium text-ink">Danh bạ Liên hệ Kênh ({Object.values(omni?.channelContacts ?? {}).length})</div>
+              {Object.values(omni?.channelContacts ?? {}).slice(0, 12).map((c) => (
+                <div key={c.key} className="flex items-center justify-between gap-2 border-t border-hairline/30 pt-1.5">
+                  <span className="text-ink-secondary">
+                    <strong className="text-ink">{c.displayName}</strong> ({c.platform.toUpperCase()}) · Trạng thái: <code>{c.role}</code>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleBlockContact(c.platform, c.externalUserId, c.displayName, c.role !== "blocked")}
+                    className="rounded border border-hairline/40 px-2 py-0.5 text-[11px] hover:bg-raised"
+                  >
+                    {c.role === "blocked" ? "Mở chặn" : "Chặn"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="space-y-2">
             {channels.map((ch) => (
               <div key={ch.id} className="flex items-center justify-between rounded-xl border border-hairline/40 bg-card p-3 text-xs">
                 <div>
-                  <div className="font-semibold text-ink">[{ch.platform.toUpperCase()}] {ch.name} (<code>{ch.groupId}</code>)</div>
+                  <div className="font-semibold text-ink">[{ch.platform.toUpperCase()}] {ch.name} (<code>{ch.groupId}</code>{ch.topicId ? ` · Topic ${ch.topicId}` : ""})</div>
                   <div className="text-[11px] text-ink-tertiary">
                     Zone: <strong>{ch.scopeZone}</strong> · Mức dữ liệu tối đa: <strong>{ch.maxChannelTier}</strong> · Khi có người ngoài nhóm: {ch.allowExternalGuests ? "Khóa Public" : "Chặn tuyệt đối"}
                   </div>
                 </div>
-                <ShieldAlert size={15} className={ch.allowExternalGuests ? "text-amber-500" : "text-emerald-500"} />
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleResetSession(ch.platform, ch.groupId, ch.topicId)}
+                    className="rounded-lg border border-hairline/40 px-2.5 py-1 text-[11px] text-ink hover:bg-raised"
+                  >
+                    Làm mới ngữ cảnh
+                  </button>
+                  <ShieldAlert size={15} className={ch.allowExternalGuests ? "text-amber-500" : "text-emerald-500"} />
+                </div>
               </div>
             ))}
           </div>

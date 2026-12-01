@@ -208,4 +208,67 @@ describe("Enterprise Phase 3: Team Orchestrator, DAG Engine & Proactive Escalati
     expect(run.status).toBe("completed");
     expect(run2.status).toBe("waiting_approval");
   });
+
+  it("enforces Controlled Delegation: Task ID gate, Directed Links, maxSpawnDepth, dependencies & bot profiles", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-team-gate-"));
+    dirs.push(dir);
+    const orch = new EnterpriseTeamOrchestrator(dir);
+
+    const noTask = orch.delegateWithTaskGate({
+      sourceBotId: "bot-lead",
+      targetBotId: "bot-sales",
+      title: "Chốt khách VIP",
+    });
+    expect(noTask.allowed).toBe(false);
+    expect(noTask.reason).toBe("missing_task_id");
+
+    const rootTask = orch.createTask({
+      title: "Chiến dịch Tháng 12",
+      description: "Lập kế hoạch tổng",
+      zone: "Zone 3",
+      assignedBotId: "bot-lead",
+      assignedBotName: "Trưởng nhóm AI",
+    });
+
+    orch.setDelegationLinks("bot-lead", ["bot-sales"]);
+    const deniedLink = orch.delegateWithTaskGate({
+      parentTaskId: rootTask.id,
+      sourceBotId: "bot-lead",
+      targetBotId: "bot-finance",
+      title: "Xem bảng lương",
+    });
+    expect(deniedLink.allowed).toBe(false);
+    expect(deniedLink.reason).toBe("delegation_link_denied");
+
+    const okChild = orch.delegateWithTaskGate({
+      parentTaskId: rootTask.id,
+      sourceBotId: "bot-lead",
+      targetBotId: "bot-sales",
+      title: "Soạn kịch bản tư vấn",
+      dependsOnTaskIds: [rootTask.id],
+    });
+    expect(okChild.allowed).toBe(true);
+    expect(okChild.task?.blockerReason).toContain("waiting_dependencies");
+
+    const grandChild = orch.delegateWithTaskGate({
+      parentTaskId: okChild.task!.id,
+      sourceBotId: "bot-sales",
+      targetBotId: "bot-cskh",
+      title: "Nhắc lịch",
+    });
+    expect(grandChild.allowed).toBe(true);
+
+    const tooDeep = orch.delegateWithTaskGate({
+      parentTaskId: grandChild.task!.id,
+      sourceBotId: "bot-cskh",
+      targetBotId: "bot-extra",
+      title: "Quá 2 tầng",
+    });
+    expect(tooDeep.allowed).toBe(false);
+    expect(tooDeep.reason).toBe("max_spawn_depth_exceeded");
+
+    const sysBot = orch.upsertBotProfile({ botId: "bot-core", botName: "Core Bot", botMode: "predefined", isSystemBot: true });
+    expect(sysBot.isSystemBot).toBe(true);
+    expect(() => orch.upsertBotProfile({ botId: "bot-core", botName: "Core Bot", isSystemBot: false })).toThrow("system_bot_readonly");
+  });
 });

@@ -26,6 +26,9 @@ export interface TeamWorkItem {
   assignedBotName: string;
   leadBotId?: string;
   parentTaskId?: string;
+  dependsOnTaskIds?: string[];
+  maxConcurrentPerBot?: number;
+  spawnDepth?: number;
   hopDepth: number;
   status: WorkItemStatus;
   progressPct: number;
@@ -124,12 +127,36 @@ export interface ProactiveReminderRule {
   lastTriggeredAt?: number;
 }
 
+export interface EnterpriseBotProfile {
+  botId: string;
+  botName: string;
+  botMode: "predefined" | "open";
+  isSystemBot: boolean;
+  updatedAt: number;
+}
+
+export interface EnterprisePendingApproval {
+  id: string;
+  kind: "skill_edit" | "pending_message" | "margin_override";
+  title: string;
+  detail: string;
+  requestedBy: string;
+  targetRef?: string;
+  status: "pending" | "approved" | "rejected";
+  createdAt: number;
+  resolvedBy?: string;
+  resolvedAt?: number;
+}
+
 export interface EnterpriseTeamState {
   workItems: Record<string, TeamWorkItem>;
   workflows: Record<string, DagWorkflowPackage>;
   dagRuns: Record<string, DagRunInstance>;
   escalations: Record<string, ActionableEscalationCard>;
   reminders: Record<string, ProactiveReminderRule>;
+  delegationLinks?: Record<string, string[]>;
+  botProfiles?: Record<string, EnterpriseBotProfile>;
+  pendingApprovals?: Record<string, EnterprisePendingApproval>;
   updatedAt: number;
 }
 
@@ -183,6 +210,9 @@ export class EnterpriseTeamOrchestrator {
           dagRuns: parsed.dagRuns ?? {},
           escalations: parsed.escalations ?? {},
           reminders: parsed.reminders ?? {},
+          delegationLinks: parsed.delegationLinks ?? {},
+          botProfiles: parsed.botProfiles ?? {},
+          pendingApprovals: parsed.pendingApprovals ?? {},
           updatedAt: parsed.updatedAt ?? Date.now(),
         };
       } catch {
@@ -195,6 +225,9 @@ export class EnterpriseTeamOrchestrator {
       dagRuns: {},
       escalations: {},
       reminders: {},
+      delegationLinks: {},
+      botProfiles: {},
+      pendingApprovals: {},
       updatedAt: Date.now(),
     };
   }
@@ -243,6 +276,184 @@ export class EnterpriseTeamOrchestrator {
   }
 
   // ── 1. Cross-Bot Work Graph & Hierarchical Team Delegation ──
+
+
+  public setDelegationLinks(sourceBotId: string, targetBotIds: string[], actor = "admin"): string[] {
+    const src = sourceBotId.trim();
+    const cleanTargets = [...new Set(targetBotIds.map((t) => t.trim()).filter(Boolean))];
+    this.state.delegationLinks = this.state.delegationLinks ?? {};
+    this.state.delegationLinks[src] = cleanTargets;
+    this.state.updatedAt = Date.now();
+    this.saveToDisk();
+    getWorkspaceAuditLedger().append("default", actor, "enterprise.delegation_links_updated", {
+      sourceBotId: src,
+      targetBotIds: cleanTargets,
+    });
+    return cleanTargets;
+  }
+
+  public upsertBotProfile(
+    input: { botId: string; botName: string; botMode?: "predefined" | "open"; isSystemBot?: boolean },
+    actor = "admin",
+  ): EnterpriseBotProfile {
+    const id = input.botId.trim();
+    this.state.botProfiles = this.state.botProfiles ?? {};
+    const existing = this.state.botProfiles[id];
+    if (existing?.isSystemBot && input.isSystemBot === false) {
+      throw new Error("system_bot_readonly");
+    }
+    const profile: EnterpriseBotProfile = {
+      botId: id,
+      botName: input.botName.trim().slice(0, 80) || existing?.botName || id,
+      botMode: input.botMode ?? existing?.botMode ?? "open",
+      isSystemBot: existing?.isSystemBot ?? Boolean(input.isSystemBot),
+      updatedAt: Date.now(),
+    };
+    this.state.botProfiles[id] = profile;
+    this.state.updatedAt = profile.updatedAt;
+    this.saveToDisk();
+    getWorkspaceAuditLedger().append("default", actor, "enterprise.bot_profile_updated", {
+      botId: id,
+      botMode: profile.botMode,
+      isSystemBot: profile.isSystemBot,
+    });
+    return structuredClone(profile);
+  }
+
+  public createPendingApproval(input: {
+    kind: EnterprisePendingApproval["kind"];
+    title: string;
+    detail: string;
+    requestedBy: string;
+    targetRef?: string;
+  }): EnterprisePendingApproval {
+    const rec: EnterprisePendingApproval = {
+      id: makeId("appr"),
+      kind: input.kind,
+      title: scrubTeamText(input.title.trim().slice(0, 180), input.requestedBy),
+      detail: scrubTeamText(input.detail.trim().slice(0, 1500), input.requestedBy),
+      requestedBy: input.requestedBy.trim() || "bot",
+      ...(input.targetRef ? { targetRef: input.targetRef.trim().slice(0, 160) } : {}),
+      status: "pending",
+      createdAt: Date.now(),
+    };
+    this.state.pendingApprovals = this.state.pendingApprovals ?? {};
+    this.state.pendingApprovals[rec.id] = rec;
+    this.state.updatedAt = rec.createdAt;
+    this.saveToDisk();
+    return structuredClone(rec);
+  }
+
+  public resolvePendingApproval(
+    approvalId: string,
+    decision: "approved" | "rejected",
+    actor = "admin",
+  ): EnterprisePendingApproval | null {
+    this.state.pendingApprovals = this.state.pendingApprovals ?? {};
+    const cur = this.state.pendingApprovals[approvalId];
+    if (!cur) return null;
+    const now = Date.now();
+    const updated: EnterprisePendingApproval = {
+      ...cur,
+      status: decision,
+      resolvedBy: actor,
+      resolvedAt: now,
+    };
+    this.state.pendingApprovals[approvalId] = updated;
+    this.state.updatedAt = now;
+    this.saveToDisk();
+    getWorkspaceAuditLedger().append("default", actor, `enterprise.pending_approval_${decision}`, {
+      approvalId,
+      kind: updated.kind,
+      title: updated.title,
+    });
+    return structuredClone(updated);
+  }
+
+  public delegateWithTaskGate(input: {
+    parentTaskId?: string;
+    sourceBotId: string;
+    targetBotId: string;
+    targetBotName?: string;
+    title: string;
+    description?: string;
+    zone?: string;
+    dependsOnTaskIds?: string[];
+    maxConcurrentPerBot?: number;
+    actor?: string;
+  }): { allowed: boolean; reason?: string; task?: TeamWorkItem } {
+    const actor = input.actor || input.sourceBotId;
+    const parentId = (input.parentTaskId ?? "").trim();
+    const parent = parentId ? this.state.workItems[parentId] : undefined;
+    if (!parent) {
+      getWorkspaceAuditLedger().append("default", actor, "enterprise.delegation_rejected", {
+        reason: "missing_task_id",
+        sourceBotId: input.sourceBotId,
+        targetBotId: input.targetBotId,
+      });
+      return { allowed: false, reason: "missing_task_id" };
+    }
+
+    const allowedTargets = (this.state.delegationLinks ?? {})[input.sourceBotId];
+    if (Array.isArray(allowedTargets) && !allowedTargets.includes(input.targetBotId)) {
+      getWorkspaceAuditLedger().append("default", actor, "enterprise.delegation_rejected", {
+        reason: "delegation_link_denied",
+        sourceBotId: input.sourceBotId,
+        targetBotId: input.targetBotId,
+      });
+      return { allowed: false, reason: "delegation_link_denied" };
+    }
+
+    const currentDepth = parent.spawnDepth ?? parent.hopDepth ?? 0;
+    const MAX_SPAWN_DEPTH = 2;
+    if (currentDepth >= MAX_SPAWN_DEPTH) {
+      getWorkspaceAuditLedger().append("default", actor, "enterprise.delegation_rejected", {
+        reason: "max_spawn_depth_exceeded",
+        parentTaskId: parent.id,
+        depth: currentDepth,
+      });
+      return { allowed: false, reason: "max_spawn_depth_exceeded" };
+    }
+
+    const cap = Math.max(1, Math.min(20, input.maxConcurrentPerBot ?? 3));
+    const activeCount = Object.values(this.state.workItems).filter(
+      (t) => t.assignedBotId === input.targetBotId && (t.status === "pending" || t.status === "in_progress"),
+    ).length;
+    if (activeCount >= cap) {
+      return { allowed: false, reason: "max_concurrent_per_bot_exceeded" };
+    }
+
+    const deps = (input.dependsOnTaskIds ?? []).filter((d) => Boolean(this.state.workItems[d]));
+    const unfinishedDeps = deps.filter((d) => {
+      const st = this.state.workItems[d]?.status;
+      return st !== "approved" && st !== "completed";
+    });
+
+    const child = this.createTask(
+      {
+        title: input.title,
+        description: input.description || `Chuyển giao từ ${input.sourceBotId}`,
+        zone: input.zone || parent.zone,
+        priority: parent.priority,
+        assignedBotId: input.targetBotId,
+        assignedBotName: input.targetBotName || input.targetBotId,
+        leadBotId: parent.leadBotId || input.sourceBotId,
+        parentTaskId: parent.id,
+      },
+      actor,
+    );
+    child.dependsOnTaskIds = deps;
+    child.hopDepth = currentDepth + 1;
+    child.spawnDepth = currentDepth + 1;
+    child.maxConcurrentPerBot = cap;
+    if (unfinishedDeps.length > 0) {
+      child.blockerReason = `waiting_dependencies:${unfinishedDeps.join(",")}`;
+    }
+    this.state.workItems[child.id] = child;
+    this.state.updatedAt = Date.now();
+    this.saveToDisk();
+    return { allowed: true, task: structuredClone(child) };
+  }
 
   public createTask(
     input: {
