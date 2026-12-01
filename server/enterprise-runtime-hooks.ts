@@ -588,13 +588,14 @@ export function autoProposeDecisionFromBotReply(
  */
 const WORK_UPDATE_TAG_RE = /\[WORK_UPDATE:\s*taskId="([^"]{3,80})"\s+status="(in_progress|review_needed|blocked|completed)"(?:\s+progress=(\d{1,3}))?(?:\s+note="([^"]{1,500})")?\s*\]/i;
 const ESCALATE_TAG_RE = /\[ESCALATE:\s*title="([^"]{3,180})"\s+summary="([^"]{3,500})"(?:\s+zone="([^"]{1,80})")?\s*\]/i;
+const TEAM_DELEGATE_TAG_RE = /\[TEAM_DELEGATE:\s*parentTaskId="([^"]{3,80})"\s+toBotId="([^"]{1,80})"\s+title="([^"]{3,180})"(?:\s+description="([^"]{1,500})")?(?:\s+zone="([^"]{1,80})")?\s*\]/i;
 
 export function autoHandleTeamTagsFromBotReply(
   replyText: string,
   botSection?: string,
   actor = "enterprise-bot",
-): { updatedTaskId?: string; escalationId?: string } {
-  const out: { updatedTaskId?: string; escalationId?: string } = {};
+): { updatedTaskId?: string; escalationId?: string; delegatedTaskId?: string; delegationRejectedReason?: string } {
+  const out: { updatedTaskId?: string; escalationId?: string; delegatedTaskId?: string; delegationRejectedReason?: string } = {};
   const orch = getEnterpriseTeamOrchestrator();
   const state = orch.getState();
 
@@ -642,6 +643,37 @@ export function autoHandleTeamTagsFromBotReply(
       if (!out.escalationId) out.escalationId = card.id;
     } catch {}
   }
+  const dmAll = Array.from(replyText.matchAll(new RegExp(TEAM_DELEGATE_TAG_RE.source, "gi"))).slice(0, 3);
+  for (const dm of dmAll) {
+    const parentTaskId = dm[1]?.trim();
+    const toBotId = dm[2]?.trim();
+    const title = dm[3]?.trim();
+    const description = dm[4]?.trim();
+    const reqZone = dm[5]?.trim();
+    if (!parentTaskId || !toBotId || !title) continue;
+    const parent = state.workItems[parentTaskId];
+    if (parent && !matchesZone(parent.zone, botSection)) {
+      continue;
+    }
+    const zone = reqZone && matchesZone(reqZone, botSection) ? reqZone : (botSection || parent?.zone || "all");
+    try {
+      const result = orch.delegateWithTaskGate({
+        parentTaskId,
+        sourceBotId: actor,
+        targetBotId: toBotId,
+        title,
+        description,
+        zone,
+        actor,
+      });
+      if (result.allowed && result.task && !out.delegatedTaskId) {
+        out.delegatedTaskId = result.task.id;
+      } else if (!result.allowed && !out.delegationRejectedReason) {
+        out.delegationRejectedReason = result.reason || "delegation_rejected";
+      }
+    } catch {}
+  }
+
   return out;
 }
 
@@ -652,6 +684,7 @@ export function stripEnterpriseControlTags(replyText: string): string {
     .replace(new RegExp(KNOWLEDGE_TAG_RE.source, "gi"), "")
     .replace(new RegExp(WORK_UPDATE_TAG_RE.source, "gi"), "")
     .replace(new RegExp(ESCALATE_TAG_RE.source, "gi"), "")
+    .replace(new RegExp(TEAM_DELEGATE_TAG_RE.source, "gi"), "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }

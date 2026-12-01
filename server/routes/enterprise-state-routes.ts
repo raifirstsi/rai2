@@ -1348,11 +1348,12 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
       if (requireEnterpriseVip(res, json)) return;
       const body = (await readBody(req)) as { platform?: ChannelPlatform; externalUserId?: string; displayName?: string; blocked?: boolean };
-      if (!body.platform || !body.externalUserId?.trim()) {
-        return json(res, 400, { error: "platform and externalUserId are required" });
+      const platform = body.platform;
+      if ((platform !== "telegram" && platform !== "zalo" && platform !== "discord" && platform !== "whatsapp") || !body.externalUserId?.trim()) {
+        return json(res, 400, { error: "valid platform and externalUserId are required" });
       }
       const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
-      const contact = getEnterpriseOmnichannelGateway().blockChannelContact(body.platform, body.externalUserId, body.displayName, body.blocked !== false, actor);
+      const contact = getEnterpriseOmnichannelGateway().blockChannelContact(platform, body.externalUserId, body.displayName, body.blocked !== false, actor);
       return json(res, 200, { success: true, contact, omnichannel: getEnterpriseOmnichannelGateway().getStateMasked() });
     }
 
@@ -1360,11 +1361,12 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
       if (requireEnterpriseVip(res, json)) return;
       const body = (await readBody(req)) as { platform?: ChannelPlatform; groupId?: string; topicId?: string };
-      if (!body.platform || !body.groupId?.trim()) {
-        return json(res, 400, { error: "platform and groupId are required" });
+      const platform = body.platform;
+      if ((platform !== "telegram" && platform !== "zalo" && platform !== "discord" && platform !== "whatsapp") || !body.groupId?.trim()) {
+        return json(res, 400, { error: "valid platform and groupId are required" });
       }
       const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
-      const epoch = getEnterpriseOmnichannelGateway().resetChannelSession(body.platform, body.groupId, body.topicId, actor);
+      const epoch = getEnterpriseOmnichannelGateway().resetChannelSession(platform, body.groupId, body.topicId, actor);
       return json(res, 200, { success: true, epoch, omnichannel: getEnterpriseOmnichannelGateway().getStateMasked() });
     }
 
@@ -1378,6 +1380,39 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
       const links = getEnterpriseTeamOrchestrator().setDelegationLinks(body.sourceBotId, body.targetBotIds, actor);
       return json(res, 200, { success: true, targetBotIds: links, team: getEnterpriseTeamOrchestrator().getState() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/team/bot-profile") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as {
+        botId?: string;
+        botName?: string;
+        botMode?: "predefined" | "open";
+        isSystemBot?: boolean;
+      };
+      if (!body.botId?.trim() || !body.botName?.trim()) {
+        return json(res, 400, { error: "botId and botName are required" });
+      }
+      if (body.botMode && body.botMode !== "predefined" && body.botMode !== "open") {
+        return json(res, 400, { error: "botMode must be predefined or open" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      try {
+        const profile = getEnterpriseTeamOrchestrator().upsertBotProfile(
+          {
+            botId: body.botId.trim(),
+            botName: body.botName.trim(),
+            botMode: body.botMode,
+            isSystemBot: body.isSystemBot,
+          },
+          actor,
+        );
+        return json(res, 200, { success: true, profile, team: getEnterpriseTeamOrchestrator().getState() });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "bot_profile_error";
+        return json(res, msg === "system_bot_readonly" ? 403 : 400, { error: msg });
+      }
     }
 
     if (method === "POST" && path === "/api/enterprise/team/approvals/resolve") {

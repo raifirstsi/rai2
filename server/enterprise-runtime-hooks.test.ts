@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { configureRai2Entitlement, refreshRai2Entitlement } from "./rai2-entitlement.ts";
 import { getEnterpriseStateStore } from "./enterprise-state.ts";
-import { autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection, checkEnterpriseToolAccess, checkServerMarginGuard } from "./enterprise-runtime-hooks.ts";
+import { autoHandleTeamTagsFromBotReply, autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection, checkEnterpriseToolAccess, checkServerMarginGuard, stripEnterpriseControlTags } from "./enterprise-runtime-hooks.ts";
+import { getEnterpriseTeamOrchestrator } from "./enterprise-team.ts";
 import { getEnterpriseGovernanceStore, resetEnterpriseGovernanceStoreForTest } from "./enterprise-governance.ts";
 import { createAgenticOsRoutes } from "./routes/agentic-routes.ts";
 import { createEnterpriseStateRoutes } from "./routes/enterprise-state-routes.ts";
@@ -336,5 +337,30 @@ describe("Enterprise Runtime Hooks (Deep Upgrades)", () => {
     });
     expect(allowed.allowed).toBe(true);
     resetEnterpriseGovernanceStoreForTest();
+  });
+  it("autoHandleTeamTagsFromBotReply enforces delegateWithTaskGate and strips TEAM_DELEGATE tags", () => {
+    const orch = getEnterpriseTeamOrchestrator();
+    const parent = orch.createTask(
+      { title: "Parent Audit Task", zone: "sales", assignedBotId: "bot-lead", priority: "high" },
+      "admin",
+    );
+    const targetBot = "bot-worker-" + Date.now();
+    orch.setDelegationLinks("bot-lead", [targetBot], "admin");
+
+    const allowedReply =
+      'Đang chuyển giao.\n[TEAM_DELEGATE: parentTaskId="' +
+      parent.id +
+      '" toBotId="' + targetBot + '" title="Subtask A" description="Execute A"]';
+    const okRes = autoHandleTeamTagsFromBotReply(allowedReply, "sales", "bot-lead");
+    expect(okRes.delegatedTaskId).toBeTruthy();
+    expect(stripEnterpriseControlTags(allowedReply)).toBe("Đang chuyển giao.");
+
+    const deniedReply =
+      '[TEAM_DELEGATE: parentTaskId="' +
+      parent.id +
+      '" toBotId="bot-forbidden" title="Subtask B"]';
+    const deniedRes = autoHandleTeamTagsFromBotReply(deniedReply, "sales", "bot-lead");
+    expect(deniedRes.delegatedTaskId).toBeUndefined();
+    expect(deniedRes.delegationRejectedReason).toBe("delegation_link_denied");
   });
 });
