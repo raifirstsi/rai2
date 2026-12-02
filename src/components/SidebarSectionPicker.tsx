@@ -6,6 +6,8 @@ import { t } from "@/lib/i18n";
 import { useHeldMenuMotion } from "./MenuMotion";
 import { MENU_HEADING, MENU_ITEM, MENU_ITEM_SEPARATOR, MENU_SHEET } from "./menu-recipe";
 import { departmentNames } from "./bot-sections";
+import { useRai2Mode } from "@/lib/rai2-mode";
+import { isEnterpriseSectionName } from "@/lib/rai2-departments";
 
 /** "Move to context": the sidebar sections in use, a field for a new one, and "remove from context". */
 export function SectionPicker({
@@ -20,6 +22,7 @@ export function SectionPicker({
   onAssign: (section: string) => void;
 }) {
   const { state } = useStore();
+  const { isEnterprise } = useRai2Mode();
   const [name, setName] = useState("");
   const motion = useHeldMenuMotion(anchor);
   const shown = motion.value;
@@ -43,7 +46,9 @@ export function SectionPicker({
     };
   }, [anchor, onClose]);
 
-  const sections = departmentNames(state);
+  const sections = isEnterprise
+    ? departmentNames(state)
+    : departmentNames(state).filter((section) => !isEnterpriseSectionName(section));
 
   const assign = (section: string) => {
     onAssign(section);

@@ -63,3 +63,32 @@ describe("RAI2 Departments & Workforce Registry", () => {
     expect(isEnterpriseBot(undefined)).toBe(false);
   });
 });
+
+
+describe("isEnterpriseSectionName unified alias coverage", () => {
+  it("recognizes all HireAgentDialog, NewBotDialog, and Zone variants while excluding personal folders", async () => {
+    const { isEnterpriseSectionName } = await import("./rai2-departments");
+    for (const ent of [
+      "Văn Phòng Điều Hành & Chiến Lược Của Chủ",
+      "Văn Phòng Điều Hành & Chiến Lược",
+      "Văn Phòng Điều Hành",
+      "Phòng Marketing & Thu Hút Khách Hàng",
+      "Phòng Marketing & Thu Hút Lead",
+      "Phòng Marketing & Thu Hút",
+      "Phòng Kinh Doanh & Bán Hàng",
+      "Phòng Vận Hành & Thi Công",
+      "Phòng Chăm Sóc Khách Hàng",
+      "Phòng Tài Chính & Kế Toán",
+      "Phòng Nhân Sự & Đào Tạo",
+      "ZONE_3_SALES",
+      "Z3",
+      "Vùng 3",
+      "Zone 2",
+    ]) {
+      expect(isEnterpriseSectionName(ent), `expected Enterprise: ${ent}`).toBe(true);
+    }
+    for (const personal of ["Học tập", "Gia đình", "Trợ lý Cá Nhân", "Side Project", ""]) {
+      expect(isEnterpriseSectionName(personal), `expected Personal: ${personal}`).toBe(false);
+    }
+  });
+});

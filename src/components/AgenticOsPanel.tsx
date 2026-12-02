@@ -135,6 +135,10 @@ export function AgenticOsPanel({ botId, botName }: { botId?: string; botName?: s
   // Budget & Virtual Table state
   const [budget, setBudget] = useState<BudgetStatus | null>(null);
   const [tableMarkdown, setTableMarkdown] = useState<string | null>(null);
+  const [vtName, setVtName] = useState("Bảng tính Biên lợi nhuận");
+  const [vtRows, setVtRows] = useState<Array<{ item: string; revenue: string; cost: string }>>([
+    { item: "", revenue: "", cost: "" },
+  ]);
 
   // 17:00 Scheduler & Zalo Alert state
   const [schedEnabled, setSchedEnabled] = useState(true);
@@ -436,7 +440,12 @@ export function AgenticOsPanel({ botId, botName }: { botId?: string; botName?: s
     }
   };
 
-  const handleDemoVirtualTable = async () => {
+  const handleCreateVirtualTable = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const validRows = vtRows
+      .filter((r) => r.item.trim() && Number(r.revenue) > 0)
+      .map((r) => ({ c1: r.item.trim(), revenue: Number(r.revenue) || 0, cost: Number(r.cost) || 0 }));
+    if (validRows.length === 0) return;
     setBusy(true);
     try {
       const resp = await fetch("/api/tables/virtual/create", {
@@ -444,17 +453,14 @@ export function AgenticOsPanel({ botId, botName }: { botId?: string; botName?: s
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           workspaceId: "default",
-          name: "Bảng tính Margin Tức Thì",
+          name: vtName.trim() || "Bảng tính Margin",
           columns: [
-            { id: "c1", name: "Sản phẩm", type: "text" },
+            { id: "c1", name: "Sản phẩm / Hạng mục", type: "text" },
             { id: "c2", name: "revenue", type: "number" },
             { id: "c3", name: "cost", type: "number" },
             { id: "c4", name: "margin", type: "formula", formula: "MARGIN(revenue, cost)" },
           ],
-          rows: [
-            { c1: "Gói Doanh Nghiệp RAI²", revenue: 120000000, cost: 84000000 },
-            { c1: "Gói Tự Động Hóa POS", revenue: 65000000, cost: 42000000 },
-          ],
+          rows: validRows,
         }),
       });
       const data = (await resp.json()) as { success?: boolean; markdown?: string };
@@ -922,14 +928,56 @@ export function AgenticOsPanel({ botId, botName }: { botId?: string; botName?: s
 
                   <div className="rounded-xl border border-hairline bg-raised/60 p-3.5 space-y-2">
                     <div className="text-xs font-semibold">Bảng tính phản ứng Virtual Tables &amp; DuckDB Sandbox</div>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleDemoVirtualTable()}
-                      className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white"
-                    >
-                      Tạo &amp; Tính Bảng Giá Margin Tức Thì
-                    </button>
+                    <form onSubmit={(e) => void handleCreateVirtualTable(e)} className="space-y-2 text-xs">
+                      <input
+                        value={vtName}
+                        onChange={(e) => setVtName(e.target.value)}
+                        placeholder="Tên bảng tính (VD: Báo giá dự án tháng 12)"
+                        className="w-full rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-ink"
+                      />
+                      {vtRows.map((row, idx) => (
+                        <div key={idx} className="grid grid-cols-1 gap-1.5 sm:grid-cols-4">
+                          <input
+                            value={row.item}
+                            onChange={(e) => setVtRows((prev) => prev.map((r, i) => (i === idx ? { ...r, item: e.target.value } : r)))}
+                            placeholder="Sản phẩm / Dịch vụ"
+                            className="rounded-lg border border-hairline bg-card px-2 py-1 text-ink sm:col-span-2"
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            value={row.revenue}
+                            onChange={(e) => setVtRows((prev) => prev.map((r, i) => (i === idx ? { ...r, revenue: e.target.value } : r)))}
+                            placeholder="Doanh thu (VNĐ)"
+                            className="rounded-lg border border-hairline bg-card px-2 py-1 text-ink"
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            value={row.cost}
+                            onChange={(e) => setVtRows((prev) => prev.map((r, i) => (i === idx ? { ...r, cost: e.target.value } : r)))}
+                            placeholder="Giá vốn (VNĐ)"
+                            className="rounded-lg border border-hairline bg-card px-2 py-1 text-ink"
+                          />
+                        </div>
+                      ))}
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setVtRows((prev) => [...prev, { item: "", revenue: "", cost: "" }])}
+                          className="rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-raised"
+                        >
+                          + Thêm dòng
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={busy || !vtRows.some((r) => r.item.trim() && Number(r.revenue) > 0)}
+                          className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                        >
+                          Tính Margin bằng DuckDB
+                        </button>
+                      </div>
+                    </form>
                     {tableMarkdown && (
                       <pre className="overflow-x-auto rounded-lg border border-hairline bg-card text-ink p-3 text-xs">{tableMarkdown}</pre>
                     )}

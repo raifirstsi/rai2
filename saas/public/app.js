@@ -162,7 +162,7 @@ let paymentExpiryAt = null;
 let paymentsEnabled = false;
 let privatePreview = false;
 const openWhenReady = new URLSearchParams(location.search).get("open") === "1";
-const requestedPlan = ["starter", "pro", "team"].includes(new URLSearchParams(location.search).get("plan")) ? new URLSearchParams(location.search).get("plan") : null;
+const requestedPlan = ["starter", "vip", "pro", "team"].includes(new URLSearchParams(location.search).get("plan")) ? new URLSearchParams(location.search).get("plan") : null;
 const requestedCheckout = new URLSearchParams(location.search).get("checkout") === "1";
 const requestedBilling = new URLSearchParams(location.search).get("billing") === "1";
 const urlTheme = new URLSearchParams(location.search).get("theme");

@@ -35,6 +35,7 @@ import { fetchGithubTeam, fetchLibraryTeam, fetchTeamCatalog } from "../team-lib
 import { createTeamManifest, parseTeamManifest } from "../team-manifest.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { userErrorFields } from "../user-errors.ts";
+import { getRai2EntitlementSnapshot, isEnterpriseBotRequest, requireEnterpriseVip } from "../rai2-entitlement.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface TeamRouteDeps {
@@ -328,6 +329,19 @@ export function createTeamRoutes(deps: TeamRouteDeps): RouteHandler {
       const body = await readBody(req, MAX_TEAM_BACKUP_BYTES);
       if (body?.format === "openmaus.backup") {
         if (importMode !== "add") return json(res, 400, { error: "Import backups alongside your existing bots; project mode is only for templates" });
+        const backupBots = Array.isArray(body.bots) ? (body.bots as Array<Record<string, unknown>>) : [];
+        const backupGroups = Array.isArray(body.groups) ? (body.groups as Array<Record<string, unknown>>) : [];
+        const hasEnterpriseSection =
+          backupBots.some((b) => isEnterpriseBotRequest({ section: typeof b?.section === "string" ? b.section : undefined, zone: typeof b?.zone === "number" ? b.zone : undefined })) ||
+          backupGroups.some((g) => isEnterpriseBotRequest({ section: typeof g?.section === "string" ? g.section : undefined }));
+        if (hasEnterpriseSection && requireEnterpriseVip(res, json)) return;
+        const backupEnt = getRai2EntitlementSnapshot();
+        if (typeof backupEnt.maxBots === "number" && backupEnt.maxBots > 0 && store.bots.length + backupBots.length > backupEnt.maxBots) {
+          return json(res, 403, {
+            error: `License Custom giới hạn tối đa ${backupEnt.maxBots} bot. Liên hệ RAI² để mở rộng giới hạn.`,
+            code: "CUSTOM_LICENSE_BOT_LIMIT",
+          });
+        }
         try {
           const imported = importTeamBackup(store, routines!, body, await defaultSelection(), { visibility: importVisibility });
           // A restore writes transcripts without store events: these frames carry the restored pages to other clients.
@@ -350,6 +364,18 @@ export function createTeamRoutes(deps: TeamRouteDeps): RouteHandler {
         else manifest = parseTeamManifest(localizedBody);
       } catch (error) {
         return json(res, 400, { error: error instanceof Error ? error.message : "Invalid bot package" });
+      }
+      const importTeamName = packageDocument?.package.team?.name ?? packageDocument?.package.name ?? manifest?.team.name ?? "";
+      if (isEnterpriseBotRequest({ section: importTeamName }) && requireEnterpriseVip(res, json)) {
+        return;
+      }
+      const importCount = packageDocument ? packageDocument.package.agents.length : (manifest?.team.members.length ?? 0);
+      const importEnt = getRai2EntitlementSnapshot();
+      if (typeof importEnt.maxBots === "number" && importEnt.maxBots > 0 && store.bots.length + importCount > importEnt.maxBots) {
+        return json(res, 403, {
+          error: `License Custom giới hạn tối đa ${importEnt.maxBots} bot. Liên hệ RAI² để mở rộng giới hạn.`,
+          code: "CUSTOM_LICENSE_BOT_LIMIT",
+        });
       }
       const deps = packageImportDeps(await defaultSelection());
       const options = {

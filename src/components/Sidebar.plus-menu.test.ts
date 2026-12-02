@@ -74,3 +74,18 @@ describe("the sidebar's + menu", () => {
     expect(plusMenu(false)).toEqual(["New group chat"]);
   });
 });
+
+
+describe("the sidebar's + menu in Personal (Creator) mode", () => {
+  it("shows clear 'Tạo Bot Tự Do' creation label instead of generic 'Cá nhân'", async () => {
+    const { setRai2Mode } = await import("@/lib/rai2-mode");
+    setRai2Mode("creator");
+    try {
+      const items = plusMenu(true);
+      expect(items).toContain("Tạo Bot Tự Do");
+      expect(items).not.toContain("Cá nhân");
+    } finally {
+      setRai2Mode("enterprise");
+    }
+  });
+});

@@ -253,7 +253,12 @@ export function createBotPatchRoutes(deps: BotPatchRouteDeps): RouteHandler {
       ) {
         return;
       }
-      if (section !== undefined) patch.section = section ?? undefined;
+      if (section !== undefined) {
+        patch.section = section ?? undefined;
+        if (body.zone === undefined && !isEnterpriseBotRequest({ section: section ?? undefined })) {
+          patch.zone = undefined;
+        }
+      }
       if (body.chiefOfStaff === false) patch.chiefOfStaff = false;
       if (body.fallback !== undefined) {
         if (!Array.isArray(body.fallback) || body.fallback.length > 5) {
@@ -598,6 +603,9 @@ export function createBotPatchRoutes(deps: BotPatchRouteDeps): RouteHandler {
         if (!parsed.success) return json(res, 400, { error: "managedSections must be a list of up to 100 department names (60 characters each)" });
         const sections = [...new Set(parsed.data)];
         const newSections = sections.filter(section => !(existingBot?.managedSections ?? []).includes(section));
+        if (newSections.some(sec => sec !== "" && isEnterpriseBotRequest({ section: sec })) && requireEnterpriseVip(res, json)) {
+          return;
+        }
         if (newSections.some(section => section !== "" && !store.sections.includes(section))) {
           return json(res, 400, userError("serverError.department.createFirst"));
         }

@@ -731,7 +731,7 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
   const simpleList = !advanced && !iconOnly;
   const railTile = iconOnly && !advanced;
   const avatarSize = iconOnly ? (railTile ? 36 : 44) : showThreads ? 32 : simpleRow ? 36 : 44;
-  const tooltip = simpleList ? botTooltip(bot, instances) : undefined;
+  const tooltip = simpleList ? botTooltip(bot, instances, isEnterprise) : undefined;
   const visible = useVisibleMessages(bot);
   const last = lastNonReceipt(visible);
   const title = localizeRoleTitle(bot.title.trim(), activeLocale());
@@ -878,7 +878,7 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
   return (
     <>
     <div className={cn("group relative", railTile && "mx-auto w-[54px]", botRowDropClass(drop, dragging))} data-bot-drop={drop ?? undefined} {...(drag && !renaming ? drag.row(bot.id) : {})}
-      title={railTile ? botTooltip(bot, instances) : iconOnly ? [bot.name, bot.title?.trim()].filter(Boolean).join(" · ") : undefined}><BotDropLine place={drop} />
+      title={railTile ? botTooltip(bot, instances, isEnterprise) : iconOnly ? [bot.name, bot.title?.trim()].filter(Boolean).join(" · ") : undefined}><BotDropLine place={drop} />
       {/* Keep this wrapper mounted: replacing it remounts RenameTitle and leaves the row stuck in rename mode. */}
       <div
         role={renaming ? undefined : "button"}
@@ -1107,6 +1107,10 @@ export function Sidebar({ open, onClose, collapseToIcons = false }: {
 
   useEffect(() => {
     const handleOpenAutonomy = (e: Event) => {
+      if (!enterpriseAllowed) {
+        openRai2VipUpgradeModal();
+        return;
+      }
       const customEvent = e as CustomEvent<{ botId?: string }>;
       if (customEvent.detail?.botId) {
         setAutonomyModalBotId(customEvent.detail.botId);
@@ -1115,7 +1119,7 @@ export function Sidebar({ open, onClose, collapseToIcons = false }: {
     };
     window.addEventListener("rai2:open-autonomy-modal", handleOpenAutonomy);
     return () => window.removeEventListener("rai2:open-autonomy-modal", handleOpenAutonomy);
-  }, []);
+  }, [enterpriseAllowed]);
   const [addingReadyBotId, setAddingReadyBotId] = useState<string | null>(null);
   const [creatorNewBotOpen, setCreatorNewBotOpen] = useState(false);
   const [archivedBotsOpen, setArchivedBotsOpen] = useState(false);
@@ -1326,7 +1330,7 @@ export function Sidebar({ open, onClose, collapseToIcons = false }: {
             data-testid="sidebar-new-bot-btn"
           >
             <Sparkles size={16} className="text-accent" />
-            <span className="flex-1 font-medium truncate">Cá nhân</span>
+            <span className="flex-1 font-medium truncate">Tạo Bot Tự Do</span>
           </button>}
           {teamSettingsAllowed !== false && isEnterprise && <button
             onClick={() => { setPlusOpen(false); setHireDialogOpen(true); }}
@@ -1934,7 +1938,7 @@ export function Sidebar({ open, onClose, collapseToIcons = false }: {
           />,
           document.body,
         )}
-      {hireDialogOpen && (
+      {hireDialogOpen && enterpriseAllowed && (
         <HireAgentDialog
           open={hireDialogOpen}
           onClose={() => setHireDialogOpen(false)}

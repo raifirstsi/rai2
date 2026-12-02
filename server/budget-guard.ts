@@ -93,6 +93,11 @@ export interface BudgetGuardOptions {
   defaultMonthlyCap?: number;
 }
 
+export function isFreeModel(model: string): boolean {
+  const lower = model.trim().toLowerCase();
+  return /(?:^|[-_/:.])free(?:$|[-_/:.])/.test(lower);
+}
+
 export function getCurrentBillingPeriod(date: Date = new Date()): string {
   const y = date.getUTCFullYear();
   const m = String(date.getUTCMonth() + 1).padStart(2, "0");
@@ -158,8 +163,11 @@ export class BudgetGuard {
   }
 
   getPricing(model: string): ModelPricing {
+    if (isFreeModel(model)) {
+      return { inputPer1M: 0, outputPer1M: 0, tier: "economy" };
+    }
     const key = Object.keys(MODEL_PRICING_TABLE).find(
-      (k) => model.toLowerCase().includes(k.toLowerCase())
+      (k) => k !== "default" && model.toLowerCase().includes(k.toLowerCase())
     );
     return key ? MODEL_PRICING_TABLE[key] : MODEL_PRICING_TABLE["default"];
   }
@@ -286,16 +294,25 @@ export class BudgetGuard {
     };
   }
 
-  recordSpend(entry: Omit<SpendLogEntry, "id" | "timestamp" | "costUsd">): SpendLogEntry {
-    const cost = this.calculateTurnCost(entry.model, entry.promptTokens, entry.outputTokens);
+  recordSpend(
+    entry: Omit<SpendLogEntry, "id" | "timestamp" | "costUsd"> & { actualCostUsd?: number | null }
+  ): SpendLogEntry {
+    const { actualCostUsd, ...rest } = entry;
+    const cost =
+      typeof actualCostUsd === "number" && Number.isFinite(actualCostUsd) && actualCostUsd >= 0
+        ? Math.round(actualCostUsd * 1_000_000) / 1_000_000
+        : this.calculateTurnCost(rest.model, rest.promptTokens, rest.outputTokens);
     const log: SpendLogEntry = {
       id: `spend_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       timestamp: Date.now(),
       costUsd: cost,
-      ...entry,
+      ...rest,
     };
 
     this.spendLogs.push(log);
+    if (this.spendLogs.length > 1000) {
+      this.spendLogs = this.spendLogs.slice(-1000);
+    }
 
     const b = this.getWorkspaceBudget(entry.workspaceId);
     b.currentSpendUsd = Math.round((b.currentSpendUsd + cost) * 10000) / 10000;

@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
@@ -37,6 +37,138 @@ function isLoopbackAddr(addr: string | undefined): boolean {
   return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
 }
 
+export function verifyZaloOASignature(input: {
+  appId: string;
+  secretKey: string;
+  rawBody: string;
+  timestamp: string;
+  signatureHeader: string;
+}): boolean {
+  const sig = input.signatureHeader.trim();
+  const provided = sig.startsWith("mac=") ? sig.slice(4).trim().toLowerCase() : sig.toLowerCase();
+  if (!provided || !input.appId || !input.secretKey || !input.timestamp) return false;
+  const expected = createHash("sha256")
+    .update(`${input.appId}${input.rawBody}${input.timestamp}${input.secretKey}`, "utf8")
+    .digest("hex")
+    .toLowerCase();
+  return safeSecretEqual(expected, provided);
+}
+
+const ZALO_OA_REFRESH_INTERVAL_MS = 23 * 60 * 60 * 1000;
+
+export async function refreshZaloOAAccessToken(
+  dataDir = DATA_DIR,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: boolean; accessToken?: string; error?: string }> {
+  const oaFile = join(dataDir, "zalo-oa.json");
+  if (!existsSync(oaFile)) return { ok: false, error: "zalo_oa_not_configured" };
+  let cfg: (ZaloOAConfig & { tokenRefreshedAt?: number }) | null = null;
+  try {
+    cfg = JSON.parse(readFileSync(oaFile, "utf8")) as ZaloOAConfig & { tokenRefreshedAt?: number };
+  } catch {
+    return { ok: false, error: "zalo_oa_config_corrupt" };
+  }
+  if (!cfg?.appId || !cfg?.secretKey || !cfg?.refreshToken) {
+    return { ok: false, error: "zalo_oa_refresh_token_missing" };
+  }
+  try {
+    const form = new URLSearchParams({
+      app_id: cfg.appId,
+      grant_type: "refresh_token",
+      refresh_token: cfg.refreshToken,
+    });
+    const resp = await fetchImpl("https://oauth.zaloapp.com/v4/oa/access_token", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        secret_key: cfg.secretKey,
+      },
+      body: form.toString(),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const data = (await resp.json()) as { access_token?: string; refresh_token?: string; error_name?: string; error_description?: string };
+    if (!resp.ok || !data.access_token) {
+      return { ok: false, error: data.error_description || data.error_name || `http_${resp.status}` };
+    }
+    const updated: ZaloOAConfig & { tokenRefreshedAt: number } = {
+      ...cfg,
+      accessToken: data.access_token,
+      ...(data.refresh_token ? { refreshToken: data.refresh_token } : {}),
+      tokenRefreshedAt: Date.now(),
+    };
+    writeFileAtomic(oaFile, JSON.stringify(updated, null, 2), { mode: 0o600 });
+    return { ok: true, accessToken: data.access_token };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "refresh_network_error" };
+  }
+}
+
+export async function dispatchZaloOAReply(
+  recipientUserId: string,
+  messageText: string,
+  dataDir = DATA_DIR,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: boolean; chunksSent?: number; refreshed?: boolean; error?: string }> {
+  if (!recipientUserId.trim() || !messageText.trim()) return { ok: false, error: "empty_recipient_or_text" };
+  const oaFile = join(dataDir, "zalo-oa.json");
+  if (!existsSync(oaFile)) return { ok: false, error: "zalo_oa_not_configured" };
+  let cfg: (ZaloOAConfig & { tokenRefreshedAt?: number }) | null = null;
+  try {
+    cfg = JSON.parse(readFileSync(oaFile, "utf8")) as ZaloOAConfig & { tokenRefreshedAt?: number };
+  } catch {
+    return { ok: false, error: "zalo_oa_config_corrupt" };
+  }
+  let token = cfg?.accessToken || "";
+  let refreshed = false;
+  const lastRefreshed = cfg?.tokenRefreshedAt ?? cfg?.configuredAt ?? 0;
+  if (cfg?.refreshToken && (!token || Date.now() - lastRefreshed >= ZALO_OA_REFRESH_INTERVAL_MS)) {
+    const r = await refreshZaloOAAccessToken(dataDir, fetchImpl);
+    if (r.ok && r.accessToken) {
+      token = r.accessToken;
+      refreshed = true;
+    }
+  }
+  if (!token) return { ok: false, error: "zalo_oa_access_token_missing" };
+
+  const CHUNK_LIMIT = 1800;
+  const sendChunk = async (chunk: string, accessToken: string) => {
+    const resp = await fetchImpl("https://openapi.zalo.me/v3.0/oa/message/cs", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        access_token: accessToken,
+      },
+      body: JSON.stringify({
+        recipient: { user_id: recipientUserId.trim() },
+        message: { text: chunk },
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const body = (await resp.json().catch(() => ({}))) as { error?: number; message?: string };
+    return { httpOk: resp.ok, status: resp.status, body };
+  };
+
+  let chunksSent = 0;
+  for (let offset = 0; offset < messageText.length; offset += CHUNK_LIMIT) {
+    const chunk = messageText.slice(offset, offset + CHUNK_LIMIT);
+    let res = await sendChunk(chunk, token);
+    // -216 = Zalo OA access token expired or invalid -> auto-refresh & retry once
+    if ((res.body?.error === -216 || res.status === 401) && cfg?.refreshToken) {
+      const r = await refreshZaloOAAccessToken(dataDir, fetchImpl);
+      if (r.ok && r.accessToken) {
+        token = r.accessToken;
+        refreshed = true;
+        res = await sendChunk(chunk, token);
+      }
+    }
+    if (!res.httpOk || (typeof res.body?.error === "number" && res.body.error !== 0)) {
+      return { ok: false, chunksSent, refreshed, error: res.body?.message || `zalo_oa_error_${res.body?.error ?? res.status}` };
+    }
+    chunksSent += 1;
+  }
+  return { ok: true, chunksSent, refreshed };
+}
+
 export interface ZaloRouteDeps {
   dataDir?: string;
   onOAMessage?: (senderId: string, text: string) => Promise<void> | void;
@@ -64,21 +196,35 @@ export function createZaloRoutes(deps: ZaloRouteDeps = {}): RouteHandler {
   }
 
   return async ({ req, res, path, method, auth, json, readBody }) => {
-    // 1. Zalo Inbound Webhook (public endpoint from VNG Zalo servers)
+    // 1. Zalo Inbound Webhook (public endpoint from VNG Zalo servers — supports X-ZEvent-Signature & shared secret)
     if (path === "/api/webhooks/zalo-oa" && method === "POST") {
       const oaCfg = readOA();
-      if (oaCfg?.webhookSecret) {
-        const provided = String(req.headers?.["x-zalo-webhook-secret"] ?? req.headers?.["x-webhook-secret"] ?? "");
-        if (!safeSecretEqual(oaCfg.webhookSecret, provided)) {
-          return json(res, 403, { error: "invalid_zalo_webhook_secret" });
-        }
+      const rawBody = await readBody(req, 1_048_576);
+      const rawBodyStr = typeof rawBody === "string" ? rawBody : JSON.stringify(rawBody ?? {});
+      const zEventSig = String(req.headers?.["x-zevent-signature"] ?? "");
+      const sharedSecret = String(req.headers?.["x-zalo-webhook-secret"] ?? req.headers?.["x-webhook-secret"] ?? "");
+      const eventObj = rawBody && typeof rawBody === "object" ? (rawBody as Record<string, unknown>) : {};
+      const eventTs = String(eventObj.timestamp ?? "");
+
+      let verified = false;
+      if (zEventSig && oaCfg?.appId && oaCfg?.secretKey) {
+        verified = verifyZaloOASignature({
+          appId: oaCfg.appId,
+          secretKey: oaCfg.secretKey,
+          rawBody: rawBodyStr,
+          timestamp: eventTs,
+          signatureHeader: zEventSig,
+        });
+        if (!verified) return json(res, 403, { error: "invalid_zalo_oa_signature" });
+      } else if (oaCfg?.webhookSecret) {
+        verified = safeSecretEqual(oaCfg.webhookSecret, sharedSecret);
+        if (!verified) return json(res, 403, { error: "invalid_zalo_webhook_secret" });
       } else {
         const remoteAddr = req.socket?.remoteAddress;
         if (remoteAddr && !isLoopbackAddr(remoteAddr)) {
           return json(res, 403, { error: "zalo_oa_loopback_or_secret_required" });
         }
       }
-      const rawBody = await readBody(req, 1_048_576);
       if (rawBody && typeof rawBody === "object") {
         const event = rawBody as Record<string, unknown>;
         const eventName = String(event.event_name ?? "");
@@ -164,6 +310,20 @@ export function createZaloRoutes(deps: ZaloRouteDeps = {}): RouteHandler {
       return json(res, 405, { error: "method not allowed" });
     }
 
+    if (path === "/api/zalo/oa/refresh" && method === "POST") {
+      if (!auth.scopes.includes("admin")) return json(res, 403, { error: "Admin only" });
+      const result = await refreshZaloOAAccessToken(dataDir);
+      return json(res, result.ok ? 200 : 400, result);
+    }
+
+    if (path === "/api/zalo/oa/send" && method === "POST") {
+      if (!auth.scopes.includes("admin")) return json(res, 403, { error: "Admin only" });
+      const body = (await readBody(req, 65_536)) as { toId?: string; text?: string };
+      if (!body?.toId || !body?.text) return json(res, 400, { error: "toId and text are required" });
+      const result = await dispatchZaloOAReply(body.toId, body.text, dataDir);
+      return json(res, result.ok ? 200 : 400, result);
+    }
+
     // Zalo Personal API Endpoints
     if (path === "/api/zalo/personal") {
       if (method === "GET") {
@@ -233,13 +393,16 @@ export function createZaloRoutes(deps: ZaloRouteDeps = {}): RouteHandler {
 
       if (method === "POST") {
         try {
-          const webhookPort = process.env.OMB_WEBHOOK_PORT || 8811;
+          const appPort = process.env.OMB_PORT || process.env.OMB_WEBHOOK_PORT || 4190;
+          const pCfg = readPersonal();
           await fetch("http://127.0.0.1:18789/login-qr", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               workspaceId,
-              webhookUrl: `http://127.0.0.1:${webhookPort}/api/webhooks/zalo-personal`,
+              webhookUrl: `http://127.0.0.1:${appPort}/api/webhooks/zalo-personal`,
+              enterpriseWebhookUrl: `http://127.0.0.1:${appPort}/api/webhooks/zalo-enterprise`,
+              ...(pCfg?.secretKey ? { personalWebhookSecret: pCfg.secretKey } : {}),
             }),
           });
         } catch {}
@@ -286,7 +449,7 @@ export function createZaloRoutes(deps: ZaloRouteDeps = {}): RouteHandler {
     // Send Outbound Zalo Message
     if (path === "/api/zalo/personal/send" && method === "POST") {
       if (!auth.scopes.includes("admin")) return json(res, 403, { error: "Admin only" });
-      const body = (await readBody(req, 65_536)) as { toId?: string; text?: string };
+      const body = (await readBody(req, 65_536)) as { toId?: string; text?: string; threadType?: "user" | "group" };
       if (!body?.toId || !body?.text) return json(res, 400, { error: "toId and text are required" });
 
       try {
@@ -297,6 +460,7 @@ export function createZaloRoutes(deps: ZaloRouteDeps = {}): RouteHandler {
             workspaceId,
             toId: body.toId,
             text: body.text,
+            threadType: body.threadType === "group" ? "group" : "user",
           }),
         });
         const gwData = await gwRes.json();

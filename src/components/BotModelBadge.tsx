@@ -21,10 +21,11 @@ export function botTooltip(
     role?: string;
     section?: string;
   },
-  instances: InstanceInfo[]
+  instances: InstanceInfo[],
+  includeEnterpriseTier = true,
 ): string {
   const model = botModel(bot, instances);
-  const showTier = Boolean(bot.id && (isEnterpriseBot(bot) || hasBotAutonomyProfile(bot.id)));
+  const showTier = includeEnterpriseTier && Boolean(bot.id && (isEnterpriseBot(bot) || hasBotAutonomyProfile(bot.id)));
   const tierMeta = showTier && bot.id ? getBotAutonomyTier(bot.id) : null;
   return [
     bot.name,

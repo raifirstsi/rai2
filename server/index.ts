@@ -99,7 +99,7 @@ import { cloudComputerRpc } from "./cloud-computer-tools.ts";
 import { chartRenderer, compileChart, dataEngine, validateVegaLite } from "./data/deps.ts";
 import { BUILT_IN_DATA_SYSTEM_PROMPT } from "./data/instructions.ts";
 import { DATA_INTERNAL_MCP_PATH, dataRpc } from "./data/rpc.ts";
-import { removeRetiredAppFiles } from "./retired-apps.ts"; import { createEmailRoutes } from "./routes/email.ts"; import { createEmailHost, EMAIL_INTERNAL_MCP_PATH } from "./email/host.ts"; import { createEmailService } from "./email/service.ts"; import { createPostizRoutes } from "./routes/postiz.ts"; import { createPostiz } from "./postiz/service.ts"; import { createZaloRoutes } from "./routes/zalo.ts";
+import { removeRetiredAppFiles } from "./retired-apps.ts"; import { createEmailRoutes } from "./routes/email.ts"; import { createEmailHost, EMAIL_INTERNAL_MCP_PATH } from "./email/host.ts"; import { createEmailService } from "./email/service.ts"; import { createPostizRoutes } from "./routes/postiz.ts"; import { createPostiz } from "./postiz/service.ts"; import { createZaloRoutes, dispatchZaloOAReply, refreshZaloOAAccessToken } from "./routes/zalo.ts";
 import { createPhones } from "./host/phones.ts";
 import { NOT_THE_OWNER } from "./phones/owner.ts";
 import { PHONE_INTERNAL_MCP_PATH } from "./phones/rpc.ts";
@@ -324,8 +324,10 @@ import { voiceNoteFailure } from "./tts/errors.ts";
 import { createDecider, deciderReady, describeDecider } from "./decider/index.ts"; import { createExtractor, describeHelpers } from "./extractor/index.ts";
 import { createStopLineRoutes } from "./routes/stop-line.ts"; import { createAgenticOsRoutes } from "./routes/agentic-routes.ts";
 import { createVirtualTablesRoutes } from "./routes/virtual-tables-routes.ts"; import { createSprint4Routes } from "./routes/sprint4-routes.ts"; import { createSprint5Routes } from "./routes/sprint5-routes.ts"; import { createEnterpriseStateRoutes } from "./routes/enterprise-state-routes.ts";
-import { applyEnterpriseInboundDlp, applyEnterpriseOutboundDlp, autoProposeDecisionFromBotReply, autoProposeKnowledgeFromBotReply, autoHandleTeamTagsFromBotReply, autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection, checkEmployeeTurnAccess, checkEnterpriseTurnPolicy, checkServerMarginGuard, isEnterpriseRuntimeBot, stripEnterpriseControlTags } from "./enterprise-runtime-hooks.ts"; import { getPulseScheduler } from "./pulse-scheduler.ts";
-import { getEnterpriseTeamOrchestrator } from "./enterprise-team.ts"; import { getBudgetGuard } from "./budget-guard.ts"; import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts"; import { RunReaper } from "./agent/reaper.ts"; import { configureRai2Entitlement, getRai2EntitlementSnapshot, refreshRai2Entitlement } from "./rai2-entitlement.ts"; import { decideRoomResponder } from "./decider/room-routing.ts"; import { roomRoutingInput } from "./host/room-routing-input.ts";
+import { applyEnterpriseInboundDlp, applyEnterpriseOutboundDlp, autoExecuteEnterpriseToolsFromBotReply, autoProposeDecisionFromBotReply, autoProposeKnowledgeFromBotReply, autoHandleTeamTagsFromBotReply, autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection, checkEmployeeTurnAccess, checkEnterpriseTurnPolicy, checkServerMarginGuard, isEnterpriseRuntimeBot, screenEnterpriseInboundPrompt, stripEnterpriseControlTags } from "./enterprise-runtime-hooks.ts"; import { recordExecutionTrace } from "./enterprise-governance.ts";
+const enterpriseWebTurnStartedAt = new Map<string, number>(); import { getPulseScheduler } from "./pulse-scheduler.ts";
+import { getEnterpriseTeamOrchestrator } from "./enterprise-team.ts";
+import { getEnterpriseChatCommandEngine } from "./enterprise-chat-commands.ts"; import { getBudgetGuard } from "./budget-guard.ts"; import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts"; import { RunReaper } from "./agent/reaper.ts"; import { configureRai2Entitlement, getRai2EntitlementSnapshot, isEnterpriseBotRequest, isEnterpriseVipAllowed, refreshRai2Entitlement } from "./rai2-entitlement.ts"; import { decideRoomResponder } from "./decider/room-routing.ts"; import { roomRoutingInput } from "./host/room-routing-input.ts";
 import { createLiveSession, liveAttachUrl, liveHistoryFrom, LiveSessionError, type LiveBot, type LiveHistoryMessage } from "./live-call.ts";
 import { LiveCallController, LiveCallSignedOutError, openLiveSocket } from "./live-call-controller.ts";
 import { liveCallSettings, liveSettingsFor, liveSettingsForClient, saveLiveSettings } from "./live-settings.ts"; import { azureLiveCallRefusal, liveScopeRefusal } from "./live-access.ts";
@@ -1367,10 +1369,13 @@ const attributeUsage = createUsageAttribution({ section: (botId) => store.bot(bo
   // The append is async; noteSpend counts the row from memory until it lands, so the cap check sees it.
   noteSpend(DATA_DIR, booked, appendUsage(DATA_DIR, booked));
   try {
-    getBudgetGuard().recordSpend({ workspaceId: "default", turnId: `${row.threadId}:${Date.now()}`, model: booked.model || "claude-3-5-sonnet", promptTokens: booked.input || 0, outputTokens: booked.output || 0 });
-    getWorkspaceAuditLedger().append("default", row.botName || row.botId, "turn_settled", { threadId: row.threadId, model: booked.model, input: booked.input, output: booked.output, costUsd: booked.costUsd });
+    const entSnap = getRai2EntitlementSnapshot();
     const guardBot = store.bot(row.botId);
-    if (getRai2EntitlementSnapshot().enterpriseAccess && isEnterpriseRuntimeBot(guardBot)) {
+    if (entSnap.enterpriseAccess) {
+      getBudgetGuard().recordSpend({ workspaceId: "default", turnId: `${row.threadId}:${Date.now()}`, model: booked.model || "claude-3-5-sonnet", promptTokens: booked.input || 0, outputTokens: booked.output || 0, actualCostUsd: typeof booked.costUsd === "number" && Number.isFinite(booked.costUsd) && booked.costUsd >= 0 ? booked.costUsd : undefined });
+      getWorkspaceAuditLedger().append("default", row.botName || row.botId, "turn_settled", { threadId: row.threadId, model: booked.model, input: booked.input, output: booked.output, costUsd: booked.costUsd });
+    }
+    if (entSnap.enterpriseAccess && isEnterpriseRuntimeBot(guardBot)) {
       const lastBotMsg = store.messagesFor(row.threadId).findLast((m) => m.role === "bot" && m.kind === "text" && typeof m.text === "string");
       if (lastBotMsg?.text) {
         const guardRes = checkServerMarginGuard(lastBotMsg.text, "default", row.botName || row.botId, lastBotMsg.id);
@@ -1403,6 +1408,33 @@ const attributeUsage = createUsageAttribution({ section: (botId) => store.bot(bo
         }
         if (teamHook.escalationId) {
           store.appendMessage(row.threadId, { role: "bot", kind: "activity", tool: { name: `[🚨 Cảnh báo cần Con người xử lý] ${teamHook.escalationId}`, ok: false } });
+        }
+        recordExecutionTrace({
+          sessionId: row.threadId,
+          userId: row.botName || row.botId,
+          botId: row.botId,
+          modelProvider: booked.model || "enterprise-llm",
+          reasoningEffort: "medium",
+          stages: ["Context", "Prompt/Policy", "Think", "Observe", "Outbound DLP"],
+          tokenCount: (booked.input || 0) + (booked.output || 0),
+          durationMs: (() => { const st = enterpriseWebTurnStartedAt.get(row.threadId); if (st) { enterpriseWebTurnStartedAt.delete(row.threadId); return Math.max(1, Date.now() - st); } return 0; })(),
+          toolsInvoked: [],
+        });
+        if (lastBotMsg.text.includes("[ENTERPRISE_TOOL:")) {
+          const toolRawText = lastBotMsg.text;
+          const toolThreadId = row.threadId;
+          const toolBotId = row.botId;
+          const toolZone = guardBot?.section;
+          const toolActor = row.botName || row.botId;
+          void autoExecuteEnterpriseToolsFromBotReply(toolRawText, { botId: toolBotId, botZone: toolZone, actor: toolActor }).then((toolResults) => {
+            for (const tr of toolResults) {
+              store.appendMessage(toolThreadId, {
+                role: "bot",
+                kind: "activity",
+                tool: { name: `[🔌 Enterprise API ${tr.toolId}] ${tr.ok ? `HTTP ${tr.status ?? 200}` : "Lỗi"}: ${tr.summary.slice(0, 240)}`, ok: tr.ok },
+              });
+            }
+          }).catch(() => {});
         }
         if (lastBotMsg.id) {
           const baseText = dlpRes.redactions.length > 0 ? dlpRes.sanitizedText : lastBotMsg.text;
@@ -3045,7 +3077,7 @@ function previewSystemPrompt(bot: BotRecord) {
     { id: "credential", label: "Credentials", text: agentsMounted ? CREDENTIAL_PROMPT + savedSecretsPrompt(botLogins.secretNamesFor(bot.id)) : "" },
     { id: "routine", label: "Triggers", text: agentsMounted ? TRIGGER_PROMPT : "" },
     { id: "profile", label: "Profile changes", text: agentsMounted ? PROFILE_PROMPT : "" },
-    { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) + buildEnterprisePromptSection(bot) },
+    { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) + buildEnterprisePromptSection(bot, "default", store.messagesFor(bot.threadId).findLast((m) => m.role === "user" && m.kind === "text" && typeof m.text === "string")?.text) },
     { id: "team-memory", label: "Team memory", text: teamMemory.systemPrompt(bot.section) + (agentsMounted ? TEAM_MEMORY_PROMPT : "") },
     teamAvailabilityPart(agentsMounted && coordination ? peers : []),
     { id: "memory", label: "Memory", text: memorySystemPrompt(bot.id, { managedWrites: agentsMounted, fileTools: Boolean(privateWorkspace), enabled: bot.memoryEnabled !== false }) },
@@ -3656,6 +3688,9 @@ function createChannel(value: unknown): GroupRecord {
     if (section && section.length > 60) {
       throw Object.assign(new Error("context must be at most 60 characters"), { status: 400 });
     }
+    if (section && isEnterpriseBotRequest({ section }) && !isEnterpriseVipAllowed()) {
+      throw Object.assign(new Error("Chế độ Enterprise (7 Vùng phòng ban) chỉ dành cho gói Enterprise VIP."), { status: 403, code: "ENTERPRISE_VIP_REQUIRED" });
+    }
   }
   let setup:
     | { bulletin: string; defaultResponder: GroupDefaultResponder; completed: true }
@@ -3783,7 +3818,12 @@ function updateChannel(groupId: string, value: unknown): GroupRecord {
       const trimmed = body.section.trim();
       if (!trimmed) patch.section = undefined;
       else if (trimmed.length > 60) throw Object.assign(new Error("section must be at most 60 characters"), { status: 400 });
-      else patch.section = trimmed;
+      else {
+        if (isEnterpriseBotRequest({ section: trimmed }) && !isEnterpriseVipAllowed()) {
+          throw Object.assign(new Error("Chế độ Enterprise (7 Vùng phòng ban) chỉ dành cho gói Enterprise VIP."), { status: 403, code: "ENTERPRISE_VIP_REQUIRED" });
+        }
+        patch.section = trimmed;
+      }
     }
   }
   // Admin-only, and the only way a room's floor widens; a Chief's PATCH never has it.
@@ -7754,6 +7794,15 @@ async function beginTurn(
           });
         }
       }
+      if (enterpriseWebTurnStartedAt.size > 500) enterpriseWebTurnStartedAt.clear();
+      enterpriseWebTurnStartedAt.set(threadId, Date.now());
+      const injScreen = screenEnterpriseInboundPrompt(resolvedImages.text, { actor: actorLabel, botId: bot.id, isExternalGuest: false });
+      if (!injScreen.allowed) {
+        throw Object.assign(
+          new Error(`Hệ thống bảo mật Enterprise đã chặn đầu vào chứa mẫu Prompt Injection (${injScreen.blockedReason || "prompt_injection"}).`),
+          { status: 400 },
+        );
+      }
       const inDlp = applyEnterpriseInboundDlp(resolvedImages.text, actorLabel);
       if (inDlp.redactions.length > 0) {
         resolvedImages.text = inDlp.sanitizedText;
@@ -8513,7 +8562,7 @@ async function beginTurn(
         { id: "routine-execution", label: "Routine execution", text: opts?.automationSource === "schedule" || opts?.automationSource === "manual" || opts?.automationSource === "startup" ? (confined ? READ_ONLY_ROUTINE_EXECUTION_PROMPT : ROUTINE_EXECUTION_PROMPT) : "" },
         { id: "profile", label: "Profile changes", text: profilePrompt },
         { id: "learn", label: "Skill authoring", text: learnPrompt },
-        { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) + buildEnterprisePromptSection(bot) },
+        { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) + buildEnterprisePromptSection(bot, "default", store.messagesFor(threadId).findLast((m) => m.role === "user" && m.kind === "text" && typeof m.text === "string")?.text) },
         { id: "team-memory", label: "Team memory", text: teamMemory.systemPrompt(bot.section) + (integrations.agents ? TEAM_MEMORY_PROMPT : "") },
         // Volatile, so a teammate starting or finishing never changes the stable half.
         teamAvailabilityPart(coordinationPrompt ? sectionPeers : []),
@@ -10318,7 +10367,7 @@ async function runClaimedGroupMemberTurn(
     { id: "recall", label: "Recall", text: integrations.agents && bot.memoryEnabled !== false ? SESSION_SEARCH_SYSTEM_PROMPT : "" }, { id: "just-do-it", label: "Just do it", text: preparedApprovalMode === "full" && !isUnattended(bot.id, threadId) ? JUST_DO_IT_PROMPT : "" },
     teamAvailabilityPart(outsideRoom),
     { id: "recent", label: "Recent work", text: recentWorkPrompt(recentLines) },
-    { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) + buildEnterprisePromptSection(bot) },
+    { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) + buildEnterprisePromptSection(bot, "default", typeof text === "string" ? text : undefined) },
     { id: "team-memory", label: "Team memory", text: teamMemory.systemPrompt(bot.section) + (integrations.agents ? TEAM_MEMORY_PROMPT : "") },
     { id: "memory", label: "Memory", text: roomMemory ? `\n${roomMemory.trim()}` : "" },
     { id: "skills", label: "Skills index", text: workspace ? skillsHost.skillsIndex(bot, threadId, instance) : "" },
@@ -12249,6 +12298,7 @@ const cloudMoveRoutes = createCloudMoveRoutes();
 
 // `workspaceAccess` is assigned at boot, after this line: read it per request.
 ROUTES.push(createHostedSlackRoutes({ bot: (id) => store.bot(id), hostedReady: () => Boolean(workspaceAccess) && entitled("admin") })); ROUTES.push(createVirtualTablesRoutes()); ROUTES.push(createSprint4Routes()); ROUTES.push(createSprint5Routes()); ROUTES.push(createEnterpriseStateRoutes({
+  defaultBot: () => (store.bots[0] ? { id: store.bots[0].id, name: store.bots[0].name } : null),
   provisionPersonalBot: ({ email, name, zone, botName, namespace }) => {
     try {
       const bot = store.createBot({
@@ -12262,6 +12312,37 @@ ROUTES.push(createHostedSlackRoutes({ bot: (id) => store.bot(id), hostedReady: (
     } catch {
       return null;
     }
+  },
+  runDagAgentStep: async ({ botId, workflowName, stepTitle, zone, previousOutputs, actor }) => {
+    const startedAt = Date.now();
+    const targetBot = store.bot(botId) ?? store.bots.find((b) => isEnterpriseRuntimeBot(b)) ?? store.bots[0];
+    if (!targetBot) return null;
+    const threadId = targetBot.threadId;
+    const prevContext = previousOutputs.length > 0
+      ? "\nKết quả các bước trước:\n" + previousOutputs.map((p) => `- [${p.stepId}]: ${p.output.slice(0, 400)}`).join("\n")
+      : "";
+    const dagPrompt = `[DAG WORKFLOW: ${workflowName} · Zone: ${zone}] Thực thi bước: ${stepTitle}.${prevContext}\nHãy thực hiện ngắn gọn, rõ ràng và trả về kết quả cụ thể.`;
+    const beforeCount = store.messagesFor(threadId).length;
+    const outcome = startTurn(targetBot.id, dagPrompt, { threadId, sender: { name: `DAG:${actor}` } });
+    await Promise.race([outcome, new Promise((resolve) => setTimeout(resolve, 35_000))]);
+    const after = store.messagesFor(threadId).slice(beforeCount);
+    const reply = after.findLast((m) => m.role === "bot" && m.kind === "text" && typeof m.text === "string");
+    const outText = reply?.text?.trim() || "";
+    const estTokens = Math.ceil((dagPrompt.length + outText.length) / 4);
+    recordExecutionTrace({
+      sessionId: `dag:${threadId}`,
+      userId: actor,
+      botId: targetBot.id,
+      modelProvider: "dag-workflow-runtime",
+      reasoningEffort: "medium",
+      stages: ["DAG", "Context", "Think", "Observe"],
+      tokenCount: estTokens,
+      durationMs: Date.now() - startedAt,
+      toolsInvoked: [],
+      ...(outText ? {} : { blockedReason: "empty_ai_reply" }),
+    });
+    if (!outText) return null;
+    return { output: outText, costUsd: Number(((estTokens / 1_000_000) * 3).toFixed(6)) };
   },
   runOmnichannelBotTurn: async ({ botId, platform, channelGroupId, senderEmail, senderName, text, effectiveTier }) => {
     try {
@@ -12422,23 +12503,24 @@ ROUTES.push(createBotSkillsRoutes({ store, cfg, listBotSkills, readBotSkillFile,
 ROUTES.push(createEmailRoutes({ service: emailService }));
 async function dispatchZaloOutbound(workspaceId: string, toId: string, messageText: string): Promise<void> {
   const CHUNK_LIMIT = 1800;
-  if (messageText.length <= CHUNK_LIMIT) {
-    await fetch("http://127.0.0.1:18789/send-message", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workspaceId, toId, text: messageText }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    return;
-  }
-  for (let offset = 0; offset < messageText.length; offset += CHUNK_LIMIT) {
-    const chunk = messageText.slice(offset, offset + CHUNK_LIMIT);
-    await fetch("http://127.0.0.1:18789/send-message", {
+  const sendOne = async (chunk: string) => {
+    const res = await fetch("http://127.0.0.1:18789/send-message", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ workspaceId, toId, text: chunk }),
       signal: AbortSignal.timeout(10_000),
     });
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      throw new Error(`zalo_gateway_http_${res.status}: ${errBody.slice(0, 160)}`);
+    }
+  };
+  if (messageText.length <= CHUNK_LIMIT) {
+    await sendOne(messageText);
+    return;
+  }
+  for (let offset = 0; offset < messageText.length; offset += CHUNK_LIMIT) {
+    await sendOne(messageText.slice(offset, offset + CHUNK_LIMIT));
     if (offset + CHUNK_LIMIT < messageText.length) {
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
@@ -12470,6 +12552,47 @@ ROUTES.push(createZaloRoutes({
     if (!targetBot) return;
     const author = senderName ? `${senderName} (${senderId})` : senderId;
     const targetWs = wsId || process.env.OMB_SIGNIN_TENANT_SLUG || basename(dirname(DATA_DIR)) || "default";
+    if (getRai2EntitlementSnapshot().enterpriseAccess && isEnterpriseRuntimeBot(targetBot)) {
+      const cmdRes = getEnterpriseChatCommandEngine().handleMessage(
+        text,
+        {
+          channel: "zalo_personal",
+          externalUserId: senderId,
+          displayName: senderName || senderId,
+          workspaceId: targetWs,
+        },
+        {
+          defaultBot: () => ({ id: targetBot.id, name: targetBot.name }),
+          provisionPersonalBot: ({ email, name, zone, botName, namespace }) => {
+            try {
+              const bot = store.createBot({
+                name: botName,
+                title: `Trợ lý AI riêng của ${name}`,
+                section: zone || "Trợ lý Cá Nhân",
+                visibility: { people: [email] },
+                soul: `Bạn là trợ lý AI riêng của ${name} (${email}). Tuân thủ Hiến pháp Doanh nghiệp và tách biệt namespace ${namespace}.`,
+              });
+              return { id: bot.id, name: bot.name };
+            } catch {
+              return null;
+            }
+          },
+          offboardPersonalBot: (id) => {
+            try {
+              store.patchBot(id, { visibility: "admins" });
+            } catch {}
+          },
+        },
+      );
+      if (cmdRes.handled) {
+        if (cmdRes.reply) {
+          void dispatchZaloOutbound(targetWs, senderId, cmdRes.reply).catch((err) => {
+            console.warn(`[zalo-personal] command reply failed for ${senderId}:`, err);
+          });
+        }
+        return;
+      }
+    }
     const prompt = `[Tin nhắn từ Zalo - ${author} | ws:${targetWs} | from:${senderId}]:\n${text}`;
     try {
       await startOrQueueDirectMessage(
@@ -12497,6 +12620,23 @@ bus.subscribe((event: RuntimeEvent) => {
     : msgs.findLast((m) => m.role === "user" && m.kind === "text");
   if (!asked?.text) return;
 
+  const oaMatch = /\[Tin nhắn từ Zalo OA - ([^\]]+)\]:\n?([\s\S]*)/.exec(asked.text);
+  if (oaMatch) {
+    const oaUserId = oaMatch[1]!.trim();
+    const oaRawReply = event.ok
+      ? (replyAt >= 0 ? msgs[replyAt]?.text : null)
+      : "Dạ, hiện tại hệ thống đang gặp sự cố tạm thời. Quý khách vui lòng thử lại sau giây lát nhé.";
+    if (oaRawReply) {
+      const safeOaText = getRai2EntitlementSnapshot().enterpriseAccess
+        ? applyEnterpriseOutboundDlp(oaRawReply, "zalo-oa-bot").sanitizedText
+        : oaRawReply;
+      void dispatchZaloOAReply(oaUserId, safeOaText, DATA_DIR).catch((err) => {
+        console.warn(`[zalo-oa] outbound send failed for ${oaUserId}:`, err);
+      });
+    }
+    return;
+  }
+
   const match = /\[Tin nhắn từ Zalo.*?\| ws:([^\s|\]]+) \| from:([^\s|\]]+)\]:\n?([\s\S]*)/.exec(asked.text);
   if (!match) return;
   const [, wsId, toId] = match;
@@ -12519,6 +12659,27 @@ bus.subscribe((event: RuntimeEvent) => {
     console.warn(`[zalo-personal] outbound send failed for ${toId}:`, err);
   });
 });
+
+// Auto-sync persistent Zalo Gateway webhooks on startup for this tenant
+{
+  const wsSlug = process.env.OMB_SIGNIN_TENANT_SLUG || basename(dirname(DATA_DIR)) || "default";
+  const appPort = process.env.OMB_PORT || String(PORT);
+  void fetch("http://127.0.0.1:18789/configure-webhook", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      workspaceId: wsSlug,
+      webhookUrl: `http://127.0.0.1:${appPort}/api/webhooks/zalo-personal`,
+      enterpriseWebhookUrl: `http://127.0.0.1:${appPort}/api/webhooks/zalo-enterprise`,
+    }),
+    signal: AbortSignal.timeout(3000),
+  }).catch(() => {});
+}
+
+// Proactive 12-hour Zalo OA token refresh (VNG tokens expire every 25h)
+setInterval(() => {
+  void refreshZaloOAAccessToken(DATA_DIR).catch(() => {});
+}, 12 * 60 * 60_000).unref();
 ROUTES.push(phones.routes);
 ROUTES.push(createSkillShareRoutes({ enabled: () => skillsHost.mode() !== "off", botExists: (id) => Boolean(store.bot(id)),
   cardRefusal: (auth, threadId, requestId) => cardAnswerRefusal(auth, threadId, requestId, "allow"), shareFromReceipt: skillsHost.shareFromReceipt, shareFromBot: skillsHost.shareFromBot }));

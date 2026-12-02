@@ -11,6 +11,7 @@ import { isMarginGuardAlert } from "@/lib/margin-guard";
 import { MarginGuardChatCard } from "./MarginGuardChatCard";
 import { MarginGuardModal } from "./MarginGuardModal";
 import { AgenticOsPanel } from "./AgenticOsPanel";
+import { EnterpriseCeoCommandBar } from "./EnterpriseCeoCommandBar";
 import { TourGuideToggleButton } from "./Rai2QuickTour";
 import { useRai2Mode } from "@/lib/rai2-mode";
 import { copyText } from "@/lib/copy-text";
@@ -1020,7 +1021,7 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
         appendComposerDraft(`bot:${bot.id}:${bot.threadId}`, "✅ FOUNDER ĐÃ DUYỆT NGOẠI LỆ: Tôi chấp thuận mức giá/chiết khấu này.");
       },
     }),
-    [bot.id, bot.threadId, bot.name, bot.color, bot.voice, tts, localVoice, hasMore, bots, mentionPeers, state.config?.profile?.name, focus, showToolCalls, locale, dispatch, onBranch, bubbleStyle, bot.replyStyle, advanced, canWrite, openedAt, speakerViewer],
+    [bot.id, bot.threadId, bot.name, bot.color, bot.voice, tts, localVoice, hasMore, bots, mentionPeers, state.config?.profile?.name, focus, showToolCalls, locale, dispatch, onBranch, bubbleStyle, bot.replyStyle, advanced, canWrite, openedAt, speakerViewer, rai2EnterpriseActive],
   );
   const currentTask = bot.tasks?.find((task) => task.threadId === bot.threadId), place = effectivePlace(bot, currentTask), team = state.config?.team, privateChat = Boolean(team) && currentTask?.private === true, ownHelper = Boolean(team) && !privateChat && Boolean(bot.defaultBot?.person), sharedChat = Boolean(team) && !privateChat && !ownHelper;
 
@@ -1241,7 +1242,7 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
         </div>
       </div>
 
-      {rai2EnterpriseActive && <AgenticOsPanel botId={bot.id} botName={bot.name} />}
+      {rai2EnterpriseActive && Boolean(state.config) && <AgenticOsPanel botId={bot.id} botName={bot.name} />}
       {(advanced || remoteClient) && <BotActivityPicker bot={bot} />}{privateChat && team && <TeamPrivateFirstLine key={team.id} team={team} />}
       {routineExecution && <div className="mx-5 mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[12px] text-ink-secondary">
         <span className="min-w-0 flex-1 truncate">{t("routines.executionDetails", { name: routineExecution.routineName })}</span>
@@ -1495,6 +1496,12 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
       {canWrite === false ? (
         <NewConversationInstead bot={bot} onNew={() => dispatch({ type: "newTask", botId: bot.id })} />
       ) : (
+      <>
+      {rai2EnterpriseActive && Boolean(state.config) && (
+        <EnterpriseCeoCommandBar
+          onInsertPrompt={(prompt) => appendComposerDraft(`bot:${bot.id}:${bot.threadId}`, prompt)}
+        />
+      )}
       <Composer
         key={bot.threadId}
         bot={profile}
@@ -1506,6 +1513,7 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
           ? () => setEditingId(lastTypedMessage.id)
           : undefined}
       />
+      </>
       )}
       {canWrite !== false && (
       <CitationSelectionToolbar

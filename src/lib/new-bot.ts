@@ -10,6 +10,8 @@ import { createConfiguredBot } from "./create-configured-bot";
 import { activeLocale, t } from "./i18n";
 import { botCreated } from "./product-events";
 import { RAI2_DEPARTMENT_ZONES } from "./role-context-router";
+import { isEnterpriseSectionName } from "./rai2-departments";
+import { readRai2Mode } from "./rai2-mode";
 
 export interface BotDefaultsAnswer { defaults: NewBotDefaults; modelSelection: ModelSelection; suggestedName: string }
 
@@ -60,6 +62,12 @@ async function createNewBot(section: string | undefined, bots: readonly Bot[], t
   }
   const template = startingTemplate(await request<BotDefaultsAnswer>("/api/bot-defaults"), true);
   template.profile.name = freeName(template.profile.name!, bots);
+  if (section === undefined && readRai2Mode() === "creator") {
+    if (template.profile.zone !== undefined) delete template.profile.zone;
+    if (isEnterpriseSectionName(template.profile.section)) {
+      delete template.profile.section;
+    }
+  }
   if (section !== undefined) {
     template.profile.section = section;
     const matchedZone = RAI2_DEPARTMENT_ZONES.find(

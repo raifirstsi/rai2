@@ -265,7 +265,7 @@ export class EnterpriseOmnichannelGateway {
     return { ok: true };
   }
 
-  public async dispatchZaloReply(workspaceId: string, toId: string, text: string): Promise<boolean> {
+  public async dispatchZaloReply(workspaceId: string, toId: string, text: string, threadType: "group" | "user" = "group"): Promise<boolean> {
     if (!toId.trim() || !text.trim()) return false;
     const CHUNK_LIMIT = 1800;
     try {
@@ -274,7 +274,7 @@ export class EnterpriseOmnichannelGateway {
         const resp = await fetch("http://127.0.0.1:18789/send-message", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ workspaceId: workspaceId || "default", toId, text: chunk }),
+          body: JSON.stringify({ workspaceId: (workspaceId && workspaceId !== "default") ? workspaceId : (process.env.OMB_SIGNIN_TENANT_SLUG || "default"), toId, text: chunk, threadType }),
           signal: AbortSignal.timeout(10_000),
         });
         if (!resp.ok) return false;

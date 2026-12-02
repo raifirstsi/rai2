@@ -232,3 +232,38 @@ describe("bot draft dialog", () => {
     expect(result.html).not.toContain(">Create bot<");
   });
 });
+
+
+
+describe("NewBotDialog Personal (Creator) mode regressions", () => {
+  it("exposes all sections (including Access & Permissions), shows Personal creation title, keeps selected built-in role, and strips stale Enterprise defaults", async () => {
+    vi.stubGlobal("window", {});
+    const { setRai2Mode } = await import("@/lib/rai2-mode");
+    setRai2Mode("creator");
+    try {
+      fixture.ready = true;
+      fixture.advanced = false;
+      fixture.profile = { section: "Phòng Kinh Doanh & Chốt Hợp Đồng", zone: 3 };
+      fixture.create.mockResolvedValue({ bot: { id: "created", name: "My Personal Bot" }, warnings: [] });
+      const result = render();
+      expect(result.html).toContain("Create Personal Bot");
+      for (const section of ["Identity", "Soul", "Skills", "Memory", "Routines", "Access", "Model", "Permissions", "Voice &amp; alerts"]) {
+        expect(result.html).toContain(section);
+      }
+      chooseStartingRole(result.nodes, "coder");
+      const roleNode = output(result.nodes.find(named("DraftSection"))!).find(named("StartingRole"))!;
+      const select = output(roleNode).find(node => node.type === Select)!;
+      expect((select.props as unknown as { value: string }).value).toBe("coder");
+
+      // Clicking Create in Personal mode strips stale Enterprise section/zone before createConfiguredBot
+      result.nodes.filter(node => node.type === "button").at(-1)!.props.onClick!();
+      await vi.waitFor(() => expect(fixture.create).toHaveBeenCalledTimes(1));
+      const createdDraft = fixture.create.mock.calls[0][0] as BotCreationDraft;
+      expect(createdDraft.bot.zone).toBeUndefined();
+      expect(createdDraft.bot.section).toBeUndefined();
+    } finally {
+      setRai2Mode("enterprise");
+      vi.unstubAllGlobals();
+    }
+  });
+});

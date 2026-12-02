@@ -359,8 +359,41 @@ export function isEnterpriseBot(bot: {
   if (!bot) return false;
   if (typeof bot.zone === "number" && bot.zone >= 1 && bot.zone <= 7) return true;
   if (isEnterpriseAgentKey(bot.id) || isEnterpriseAgentKey(bot.role)) return true;
-  if (bot.section && RAI2_DEPARTMENTS.some((dept) => dept.name === bot.section || dept.code === bot.section)) {
+  if (isEnterpriseSectionName(bot.section)) {
     return true;
   }
   return false;
+}
+
+function normalizeSectionLabel(raw: string): string {
+  return raw
+    .normalize("NFC")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+const ENTERPRISE_SECTION_ALIASES = new Set(
+  [
+    "Văn Phòng Điều Hành & Chiến Lược",
+    "Phòng Marketing & Thu Hút Lead",
+    "Phòng Chăm Sóc Khách Hàng",
+    "Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7",
+  ].map(normalizeSectionLabel),
+);
+const ENTERPRISE_SECTION_PREFIX_RE = /^(?:vùng\s*[1-7]\b|zone\s*[1-7]\b|z[1-7]\s+)/i;
+
+export function isEnterpriseSectionName(section?: string | null): boolean {
+  if (!section) return false;
+  const normalized = normalizeSectionLabel(section);
+  if (!normalized) return false;
+  if (ENTERPRISE_SECTION_ALIASES.has(normalized)) return true;
+  if (ENTERPRISE_SECTION_PREFIX_RE.test(normalized)) return true;
+  return RAI2_DEPARTMENTS.some(
+    (dept) =>
+      normalizeSectionLabel(dept.name) === normalized ||
+      normalizeSectionLabel(dept.code) === normalized ||
+      dept.agents.some((agent) => normalizeSectionLabel(agent.departmentName) === normalized),
+  );
 }

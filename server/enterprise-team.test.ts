@@ -315,4 +315,29 @@ describe("Enterprise Phase 3: Team Orchestrator, DAG Engine & Proactive Escalati
     const cancelled = orch.steerOrCancelTask(child.id, "cancel", "Ngừng triển khai", "ceo");
     expect(cancelled?.status).toBe("cancelled");
   });
+
+  it("executes agent_task steps via real async runner in startDagRunAsync and passes previousOutputs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-dag-async-"));
+    const orch = new EnterpriseTeamOrchestrator(dir);
+    const wf = orch.createDagWorkflow({
+      name: "Real AI Pipeline",
+      scopeZone: "sales",
+      publish: true,
+      steps: [
+        { id: "s1", title: "Phân tích nhu cầu", kind: "agent_task", assigneeBotId: "bot-sales" },
+        { id: "s2", title: "Soạn báo giá", kind: "agent_task", assigneeBotId: "bot-quote" },
+      ],
+    }, "admin");
+    const seenPrev: number[] = [];
+    const run = await orch.startDagRunAsync(wf.id, "ceo@corp.vn", async (ctx) => {
+      seenPrev.push(ctx.previousOutputs.length);
+      return { output: `AI result for ${ctx.stepTitle}`, costUsd: 0.0045 };
+    });
+    expect(run.status).toBe("completed");
+    expect(seenPrev).toEqual([0, 1]);
+    expect(run.stepCheckpoints["s1"]?.output).toContain("AI result for Phân tích nhu cầu");
+    expect(run.stepCheckpoints["s2"]?.output).toContain("AI result for Soạn báo giá");
+    expect(run.spentUsd).toBeCloseTo(0.009, 5);
+    rmSync(dir, { recursive: true, force: true });
+  });
 });

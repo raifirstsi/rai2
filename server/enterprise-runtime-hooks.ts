@@ -1,5 +1,5 @@
 import { getEnterpriseStateStore } from "./enterprise-state.ts";
-import { getRai2EntitlementSnapshot } from "./rai2-entitlement.ts";
+import { getRai2EntitlementSnapshot, isEnterpriseBotRequest, normalizeEnterpriseSectionText } from "./rai2-entitlement.ts";
 import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts";
 import { getBusinessPulseEngine } from "./business-pulse.ts";
 import { getEnterpriseGovernanceStore, resolveSensitivityModelRoute, type DataClassificationTier } from "./enterprise-governance.ts";
@@ -13,16 +13,25 @@ import { recordExecutionTrace } from "./enterprise-governance.ts";
 export interface EnterpriseBotLike {
   id?: string;
   name?: string;
+  role?: string;
+  zone?: number;
   section?: string;
   playbooks?: ReadonlyArray<string | { id?: string; name?: string; title?: string }>;
 }
 
+const ENTERPRISE_ZONE_SECTION_RE = /^(?:vùng\s*[1-7]\b|zone\s*[1-7]\b)/i;
+
 export function isEnterpriseRuntimeBot(bot: EnterpriseBotLike | null | undefined): boolean {
   if (!bot) return false;
-  if (typeof bot.section === "string" && bot.section.trim().length > 0) return true;
+  if (isEnterpriseBotRequest({ id: bot.id, role: bot.role, zone: bot.zone, section: bot.section })) {
+    return true;
+  }
+  if (typeof bot.section === "string" && ENTERPRISE_ZONE_SECTION_RE.test(normalizeEnterpriseSectionText(bot.section))) {
+    return true;
+  }
   if (Array.isArray(bot.playbooks) && bot.playbooks.some((p) => {
     const label = typeof p === "string" ? p : (p?.name ?? p?.title ?? p?.id ?? "");
-    return /toc|margin|vault|enterprise|zone/i.test(label);
+    return /(?:\brai2[_-]?enterprise\b|\benterprise[_-]?os\b|\bmargin[_-]?guard\b|\bcontext[_-]?vault\b|\btoc[_-]?(?:constraint|diagnosis)\b|\bzone[_-]?[1-7]\b)/i.test(label);
   })) {
     return true;
   }
@@ -77,6 +86,7 @@ export function sanitizePromptField(raw: unknown, maxLen = MAX_FIELD_CHARS): str
 export function buildEnterprisePromptSection(
   bot: EnterpriseBotLike | null | undefined,
   workspaceId = "default",
+  userQuery?: string,
 ): string {
   const ent = getRai2EntitlementSnapshot();
   if (!ent.enterpriseAccess) return "";
@@ -158,7 +168,7 @@ export function buildEnterprisePromptSection(
   }
 
   try {
-    const brain = getEnterpriseBrainStore().getRelevantContextForBot(bot?.section);
+    const brain = getEnterpriseBrainStore().getRelevantContextForBot(bot?.section ?? undefined);
     if (brain.decisions.length > 0) {
       parts.push(
         "## QUYẾT ĐỊNH CÔNG TY ĐANG CÓ HIỆU LỰC (ORG DECISION LEDGER)\n" +
@@ -184,7 +194,7 @@ export function buildEnterprisePromptSection(
   }
 
   try {
-    const activeTasks = getEnterpriseTeamOrchestrator().getAwarenessSummaryForBot(bot?.section);
+    const activeTasks = getEnterpriseTeamOrchestrator().getAwarenessSummaryForBot(bot?.section ?? undefined);
     if (activeTasks.length > 0) {
       parts.push(
         "### BẢNG PHỐI HỢP CÔNG VIỆC LIÊN BOT (CROSS-BOT AWARENESS)\n" +
@@ -208,6 +218,7 @@ export function buildEnterprisePromptSection(
         [
           "### CÔNG CỤ API DOANH NGHIỆP ĐÃ KẾT NỐI (qua ABAC + Anti-SSRF)",
           ...customTools.slice(0, 12).map((t) => `- ${t.name} (${t.id}): ${t.description || t.method}`),
+          "- Khi cần gọi API phần mềm ngoài đã kết nối ở trên, xuất đúng thẻ: [ENTERPRISE_TOOL: id=\"<toolId>\" payload=\x27{\"key\":\"value\"}\x27] (hệ thống sẽ kiểm tra ABAC, giải mã DEK và chống SSRF trước khi thực thi).",
         ].join("\n"),
       );
     }
@@ -216,8 +227,9 @@ export function buildEnterprisePromptSection(
   try {
     const memIdx = getEnterpriseMemoryIndex();
     memIdx.backfillFromBrain(getEnterpriseBrainStore().getState());
+    const effectiveQuery = userQuery && userQuery.trim() ? userQuery.trim().slice(0, 300) : (bot?.section || "");
     const memHits = memIdx.searchRelevantMemory(
-      bot?.section || "",
+      effectiveQuery,
       bot?.section || "all",
       "internal",
       6,
@@ -734,6 +746,85 @@ export function autoHandleTeamTagsFromBotReply(
   return out;
 }
 
+const ENTERPRISE_TOOL_TAG_RE = /\[ENTERPRISE_TOOL:\s*id="([^"]+)"(?:\s+payload=(?:'([^']*)'|"([^"]*)"))?\s*\]/gi;
+
+export async function autoExecuteEnterpriseToolsFromBotReply(
+  replyText: string,
+  opts: { botId: string; botZone?: string; actor?: string },
+): Promise<Array<{ toolId: string; ok: boolean; status?: number; summary: string }>> {
+  const results: Array<{ toolId: string; ok: boolean; status?: number; summary: string }> = [];
+  if (!replyText || !replyText.includes("[ENTERPRISE_TOOL:")) return results;
+  const matches = [...replyText.matchAll(ENTERPRISE_TOOL_TAG_RE)].slice(0, 3);
+  if (matches.length === 0) return results;
+
+  const actor = opts.actor || opts.botId || "enterprise-bot";
+  const mgr = getEnterpriseToolsManager();
+
+  for (const m of matches) {
+    const toolId = (m[1] || "").trim();
+    const rawPayload = (m[2] ?? m[3] ?? "").trim();
+    if (!toolId) continue;
+    const startedAt = Date.now();
+    const access = checkEnterpriseToolAccess({
+      toolName: `enterprise_tool:${toolId}`,
+      actorIdentifier: actor,
+      toolArgsText: rawPayload,
+    });
+    if (!access.allowed) {
+      results.push({ toolId, ok: false, summary: `Bị từ chối quyền ABAC: ${access.reason || "denied"}` });
+      recordExecutionTrace({
+        sessionId: `tool:${opts.botId}`,
+        userId: actor,
+        botId: opts.botId,
+        modelProvider: "enterprise-custom-tool",
+        reasoningEffort: "low",
+        stages: ["Context", "ABAC"],
+        tokenCount: 0,
+        durationMs: Date.now() - startedAt,
+        toolsInvoked: [toolId],
+        blockedReason: access.reason || "abac_denied",
+      });
+      continue;
+    }
+
+    let payload: Record<string, unknown> | undefined;
+    if (rawPayload) {
+      try {
+        const parsed = JSON.parse(rawPayload);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          payload = parsed as Record<string, unknown>;
+        }
+      } catch {
+        payload = { raw: rawPayload };
+      }
+    }
+
+    const out = await mgr.invokeTool({ toolId, payload, actorIdentifier: actor });
+    const bodyStr = typeof out.body === "string" ? out.body : out.body !== undefined ? JSON.stringify(out.body) : "";
+    const rawText = out.ok ? (bodyStr || `HTTP ${out.status}`) : (out.error || "invoke_failed");
+    const dlp = applyEnterpriseOutboundDlp(rawText, actor);
+    results.push({
+      toolId,
+      ok: out.ok,
+      status: out.status,
+      summary: dlp.sanitizedText.slice(0, 600),
+    });
+    recordExecutionTrace({
+      sessionId: `tool:${opts.botId}`,
+      userId: actor,
+      botId: opts.botId,
+      modelProvider: "enterprise-custom-tool",
+      reasoningEffort: "low",
+      stages: ["Context", "ABAC", "Anti-SSRF", "Act", "Outbound DLP"],
+      tokenCount: Math.ceil(dlp.sanitizedText.length / 4),
+      durationMs: Date.now() - startedAt,
+      toolsInvoked: [toolId],
+      ...(out.ok ? {} : { blockedReason: out.error || "tool_error" }),
+    });
+  }
+  return results;
+}
+
 export function stripEnterpriseControlTags(replyText: string): string {
   return replyText
     .replace(new RegExp(PULSE_DEAL_TAG_RE.source, "gi"), "")
@@ -743,6 +834,7 @@ export function stripEnterpriseControlTags(replyText: string): string {
     .replace(new RegExp(ESCALATE_TAG_RE.source, "gi"), "")
     .replace(new RegExp(TEAM_DELEGATE_TAG_RE.source, "gi"), "")
     .replace(new RegExp(APPROVAL_PROPOSE_TAG_RE.source, "gi"), "")
+    .replace(ENTERPRISE_TOOL_TAG_RE, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }

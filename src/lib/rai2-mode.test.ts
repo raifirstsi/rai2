@@ -88,3 +88,36 @@ describe("rai2-mode - Dual Operating Mode Manager", () => {
   });
 });
 
+
+
+describe("Pass-5 regression: Personal/Starter plan persists creator mode to prevent reload flash", () => {
+  it("persists creator to localStorage when managed Starter plan syncs", () => {
+    const store = new Map<string, string>([[RAI2_OPERATING_MODE_KEY, "enterprise"]]);
+    const prevStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+    });
+    try {
+      syncRai2PlanSnapshot({
+        managed: true,
+        planId: "starter",
+        planName: "RAI² Personal (Cá Nhân)",
+        entitlement: "paid",
+        enterpriseAccess: false,
+        paidThrough: Date.now() + 86_400_000,
+        trialThrough: 0,
+        checkedAt: Date.now(),
+      });
+      expect(store.get(RAI2_OPERATING_MODE_KEY)).toBe("creator");
+      expect(readRai2Mode()).toBe("creator");
+    } finally {
+      syncRai2PlanSnapshot(null);
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: prevStorage });
+    }
+  });
+});
