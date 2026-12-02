@@ -324,7 +324,8 @@ import { voiceNoteFailure } from "./tts/errors.ts";
 import { createDecider, deciderReady, describeDecider } from "./decider/index.ts"; import { createExtractor, describeHelpers } from "./extractor/index.ts";
 import { createStopLineRoutes } from "./routes/stop-line.ts"; import { createAgenticOsRoutes } from "./routes/agentic-routes.ts";
 import { createVirtualTablesRoutes } from "./routes/virtual-tables-routes.ts"; import { createSprint4Routes } from "./routes/sprint4-routes.ts"; import { createSprint5Routes } from "./routes/sprint5-routes.ts"; import { createEnterpriseStateRoutes } from "./routes/enterprise-state-routes.ts";
-import { applyEnterpriseInboundDlp, applyEnterpriseOutboundDlp, autoExecuteEnterpriseToolsFromBotReply, autoProposeDecisionFromBotReply, autoProposeKnowledgeFromBotReply, autoHandleTeamTagsFromBotReply, autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection, checkEmployeeTurnAccess, checkEnterpriseTurnPolicy, checkServerMarginGuard, isEnterpriseRuntimeBot, screenEnterpriseInboundPrompt, stripEnterpriseControlTags } from "./enterprise-runtime-hooks.ts"; import { recordExecutionTrace } from "./enterprise-governance.ts"; import { getPulseScheduler } from "./pulse-scheduler.ts";
+import { applyEnterpriseInboundDlp, applyEnterpriseOutboundDlp, autoExecuteEnterpriseToolsFromBotReply, autoProposeDecisionFromBotReply, autoProposeKnowledgeFromBotReply, autoHandleTeamTagsFromBotReply, autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection, checkEmployeeTurnAccess, checkEnterpriseTurnPolicy, checkServerMarginGuard, isEnterpriseRuntimeBot, screenEnterpriseInboundPrompt, stripEnterpriseControlTags } from "./enterprise-runtime-hooks.ts"; import { recordExecutionTrace } from "./enterprise-governance.ts";
+const enterpriseWebTurnStartedAt = new Map<string, number>(); import { getPulseScheduler } from "./pulse-scheduler.ts";
 import { getEnterpriseTeamOrchestrator } from "./enterprise-team.ts"; import { getBudgetGuard } from "./budget-guard.ts"; import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts"; import { RunReaper } from "./agent/reaper.ts"; import { configureRai2Entitlement, getRai2EntitlementSnapshot, refreshRai2Entitlement } from "./rai2-entitlement.ts"; import { decideRoomResponder } from "./decider/room-routing.ts"; import { roomRoutingInput } from "./host/room-routing-input.ts";
 import { createLiveSession, liveAttachUrl, liveHistoryFrom, LiveSessionError, type LiveBot, type LiveHistoryMessage } from "./live-call.ts";
 import { LiveCallController, LiveCallSignedOutError, openLiveSocket } from "./live-call-controller.ts";
@@ -1412,7 +1413,7 @@ const attributeUsage = createUsageAttribution({ section: (botId) => store.bot(bo
           reasoningEffort: "medium",
           stages: ["Context", "Prompt/Policy", "Think", "Observe", "Outbound DLP"],
           tokenCount: (booked.input || 0) + (booked.output || 0),
-          durationMs: 0,
+          durationMs: (() => { const st = enterpriseWebTurnStartedAt.get(row.threadId); if (st) { enterpriseWebTurnStartedAt.delete(row.threadId); return Math.max(1, Date.now() - st); } return 0; })(),
           toolsInvoked: [],
         });
         if (lastBotMsg.text.includes("[ENTERPRISE_TOOL:")) {
@@ -7781,6 +7782,8 @@ async function beginTurn(
           });
         }
       }
+      if (enterpriseWebTurnStartedAt.size > 500) enterpriseWebTurnStartedAt.clear();
+      enterpriseWebTurnStartedAt.set(threadId, Date.now());
       const injScreen = screenEnterpriseInboundPrompt(resolvedImages.text, { actor: actorLabel, botId: bot.id, isExternalGuest: false });
       if (!injScreen.allowed) {
         throw Object.assign(
