@@ -5,7 +5,7 @@ import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts";
 import { matchesZone } from "./enterprise-brain.ts";
 import { autoProposeDecisionFromBotReply, autoProposeKnowledgeFromBotReply } from "./enterprise-runtime-hooks.ts";
 import { getEnterpriseTeamOrchestrator } from "./enterprise-team.ts";
-import { scanAndRedactText } from "./enterprise-dlp.ts";
+import { scanAndRedactText, scanPromptInjection } from "./enterprise-dlp.ts";
 import {
   DATA_TIER_RANK,
   getEnterpriseGovernanceStore,
@@ -792,6 +792,22 @@ export class EnterpriseOmnichannelGateway {
         senderEmail: emp.email,
         sanitizedInboundText: "",
         outboundReply: "",
+      };
+    }
+
+    const inj = scanPromptInjection(rawText, {
+      mode: !emp ? "block" : "warn",
+      isExternalGuest: !emp,
+      auditActor: emp?.email || input.externalUserId,
+    });
+    if (inj.blocked) {
+      return {
+        allowed: false,
+        reason: "prompt_injection_blocked",
+        effectiveTier: "public",
+        isGuestMode: true,
+        sanitizedInboundText: "",
+        outboundReply: "⚠️ Tin nhắn chứa mẫu lệnh không hợp lệ nên đã bị hệ thống bảo mật chặn.",
       };
     }
 

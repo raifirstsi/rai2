@@ -8,7 +8,11 @@ import { getEvalsRunner, type BotSampleInteraction } from "../evals-runner.ts";
 import { getPromotionGate } from "../promotion-gate.ts";
 import { getPulseScheduler } from "../pulse-scheduler.ts";
 import { getEnterpriseGovernanceStore, ROLE_DEFAULT_MAX_TIER, type DataClassificationTier, type EmployeeRole } from "../enterprise-governance.ts";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { scanAndRedactText } from "../enterprise-dlp.ts";
+import { getEnterpriseToolsManager, type EnterpriseToolMethod } from "../enterprise-tools.ts";
+import { listExecutionTraces, getExecutionTelemetrySummary } from "../enterprise-governance.ts";
+import { getSchedulerLaneStats } from "../enterprise-scheduler-lanes.ts";
 import { getEnterpriseBrainStore, matchesZone, type KnowledgeKind, type PromotionStatus } from "../enterprise-brain.ts";
 import { getEnterpriseTeamOrchestrator, type DagWorkflowStep, type WorkItemStatus, type WorkPriority } from "../enterprise-team.ts";
 import { getEnterpriseOmnichannelGateway, type ChannelPlatform } from "../enterprise-omnichannel.ts";
@@ -67,8 +71,37 @@ export interface EnterpriseStateRouteDeps {
   fetchImpl?: typeof fetch;
 }
 
+const apiRateBuckets = new Map<string, { tokens: number; lastRefill: number }>();
+const webhookIngestReplay = new Set<string>();
+
+function consumeApiRateToken(bucketKey: string, capacity = 120, refillPerSec = 2): boolean {
+  const now = Date.now();
+  if (apiRateBuckets.size > 4000) apiRateBuckets.clear();
+  const cur = apiRateBuckets.get(bucketKey) ?? { tokens: capacity, lastRefill: now };
+  const elapsedSec = Math.max(0, (now - cur.lastRefill) / 1000);
+  const tokens = Math.min(capacity, cur.tokens + elapsedSec * refillPerSec);
+  if (tokens < 1) {
+    apiRateBuckets.set(bucketKey, { tokens, lastRefill: now });
+    return false;
+  }
+  apiRateBuckets.set(bucketKey, { tokens: tokens - 1, lastRefill: now });
+  return true;
+}
+
 export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): RouteHandler {
   return async ({ req, res, path, method, url, auth, json, readBody }) => {
+    if (path.startsWith("/api/enterprise/") || path.startsWith("/api/webhooks/")) {
+      const reqHeaders = req?.headers ?? {};
+      const contentLen = Number(reqHeaders["content-length"] ?? 0);
+      if (Number.isFinite(contentLen) && contentLen > 1_048_576) {
+        return json(res, 413, { error: "payload_too_large_max_1mb" });
+      }
+      const clientIp = String(reqHeaders["x-forwarded-for"] ?? req?.socket?.remoteAddress ?? "unknown").split(",")[0]!.trim();
+      const userKey = auth?.kind === "session" ? auth.session.email : clientIp;
+      if (!consumeApiRateToken(`ip:${clientIp}`) || !consumeApiRateToken(`usr:${userKey}`)) {
+        return json(res, 429, { error: "rate_limit_exceeded" });
+      }
+    }
     // 0. GET /api/custom/license-status - Inspect active Custom On-Premise Ed25519 license metadata
     if (method === "GET" && path === "/api/custom/license-status") {
       if (!auth?.scopes.includes("admin")) {
@@ -1480,6 +1513,120 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       const updated = getEnterpriseTeamOrchestrator().resolvePendingApproval(body.approvalId, body.decision, actor);
       if (!updated) return json(res, 404, { error: "approval not found" });
       return json(res, 200, { success: true, approval: updated, team: getEnterpriseTeamOrchestrator().getState() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/webhooks/ingest") {
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as {
+        eventId?: string;
+        source?: string;
+        title?: string;
+        description?: string;
+        zone?: string;
+        assignedBotId?: string;
+      };
+      const rawJson = JSON.stringify(body ?? {});
+      const secret = process.env.RAI2_WEBHOOK_SECRET || process.env.OMB_SESSION_SECRET || "rai2-webhook-default-secret";
+      const sigHeader = String(req.headers["x-webhook-signature"] ?? "");
+      const secHeader = String(req.headers["x-webhook-secret"] ?? "");
+      let verified = false;
+      if (sigHeader) {
+        const expected = createHmac("sha256", secret).update(rawJson).digest("hex");
+        const cleanSig = sigHeader.replace(/^sha256=/i, "");
+        const a = Buffer.from(expected, "utf8");
+        const b = Buffer.from(cleanSig, "utf8");
+        verified = a.length === b.length && timingSafeEqual(a, b);
+      } else if (secHeader) {
+        const a = Buffer.from(secret, "utf8");
+        const b = Buffer.from(secHeader, "utf8");
+        verified = a.length === b.length && timingSafeEqual(a, b);
+      }
+      if (!verified) {
+        return json(res, 403, { error: "invalid_webhook_signature" });
+      }
+      const idempKey = String(req.headers["idempotency-key"] ?? body.eventId ?? "").trim();
+      if (idempKey) {
+        if (webhookIngestReplay.has(idempKey)) {
+          return json(res, 200, { ok: true, duplicate: true });
+        }
+        if (webhookIngestReplay.size > 2000) webhookIngestReplay.clear();
+        webhookIngestReplay.add(idempKey);
+      }
+      const task = getEnterpriseTeamOrchestrator().createTask(
+        {
+          title: body.title?.trim() || `Sự kiện từ ${body.source || "Webhook"}`,
+          description: body.description?.trim() || rawJson.slice(0, 1000),
+          zone: body.zone || "all",
+          assignedBotId: body.assignedBotId || "enterprise-group-bot",
+          priority: "high",
+        },
+        `webhook:${body.source || "external"}`,
+      );
+      getWorkspaceAuditLedger().append("default", `webhook:${body.source || "external"}`, "enterprise.webhook_ingest_accepted", {
+        taskId: task.id,
+        source: body.source || "external",
+      });
+      return json(res, 200, { ok: true, taskId: task.id });
+    }
+
+    if (method === "GET" && path === "/api/enterprise/tools") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      return json(res, 200, { tools: getEnterpriseToolsManager().listToolsMasked() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/tools") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as {
+        id?: string;
+        name?: string;
+        description?: string;
+        url?: string;
+        method?: EnterpriseToolMethod;
+        timeoutMs?: number;
+        headers?: Record<string, string>;
+        apiKey?: string;
+        authHeaderName?: string;
+        enabled?: boolean;
+      };
+      if (!body.name?.trim() || !body.url?.trim()) {
+        return json(res, 400, { error: "name and url are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      try {
+        const tool = await getEnterpriseToolsManager().upsertTool(
+          { ...body, name: body.name, url: body.url },
+          actor,
+        );
+        return json(res, 200, { success: true, tool, tools: getEnterpriseToolsManager().listToolsMasked() });
+      } catch (err) {
+        return json(res, 400, { error: err instanceof Error ? err.message : "tool_upsert_failed" });
+      }
+    }
+
+    if (method === "POST" && path === "/api/enterprise/tools/invoke") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { toolId?: string; payload?: Record<string, unknown> };
+      if (!body.toolId?.trim()) return json(res, 400, { error: "toolId is required" });
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "employee";
+      const out = await getEnterpriseToolsManager().invokeTool({
+        toolId: body.toolId.trim(),
+        actorIdentifier: actor,
+        payload: body.payload,
+      });
+      return json(res, out.ok ? 200 : 400, out);
+    }
+
+    if (method === "GET" && path === "/api/enterprise/traces") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      return json(res, 200, {
+        traces: listExecutionTraces(50),
+        telemetry: getExecutionTelemetrySummary(),
+        schedulerLanes: getSchedulerLaneStats(),
+      });
     }
 
     if (method === "GET" && path === "/api/enterprise/ceo-console") {

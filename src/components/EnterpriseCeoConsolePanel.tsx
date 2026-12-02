@@ -53,6 +53,20 @@ interface CeoConsoleSnap {
     totalOutputTokens: number;
     byModel: Array<{ model: string; turns: number; costUsd: number }>;
   };
+  telemetry?: {
+    totalRequests: number;
+    avgLatencyMs: number;
+    errorRatePct: number;
+    totalTokens: number;
+  };
+  runtimeHealth?: {
+    zaloGateway: "ok" | "idle";
+    telegramBot: "ok" | "idle";
+    llmProviders: "ok" | "degraded";
+    diskFreeGb: number;
+    ramUsedPct: number;
+  };
+  activityLog?: Array<{ ts: number; actor: string; action: string; summaryVi: string }>;
 }
 
 function triggerDownload(filename: string, content: BlobPart, mime: string) {
@@ -355,6 +369,39 @@ export function EnterpriseCeoConsolePanel() {
               </div>
             </div>
           </div>
+
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-xs">
+            <div className="rounded-xl border border-hairline/40 bg-card p-2.5">
+              <div className="text-ink-tertiary">Lượt yêu cầu AI</div>
+              <div className="text-base font-semibold text-ink">{snap.telemetry?.totalRequests ?? 0}</div>
+            </div>
+            <div className="rounded-xl border border-hairline/40 bg-card p-2.5">
+              <div className="text-ink-tertiary">Tốc độ phản hồi (Latency)</div>
+              <div className="text-base font-semibold text-ink">{snap.telemetry?.avgLatencyMs ?? 0} ms</div>
+            </div>
+            <div className="rounded-xl border border-hairline/40 bg-card p-2.5">
+              <div className="text-ink-tertiary">Tỉ lệ lỗi (Error Rate)</div>
+              <div className="text-base font-semibold text-ink">{snap.telemetry?.errorRatePct ?? 0}%</div>
+            </div>
+            <div className="rounded-xl border border-hairline/40 bg-card p-2.5">
+              <div className="text-ink-tertiary">Runtime Health</div>
+              <div className="text-[11px] text-ink mt-0.5">
+                Zalo: <strong>{snap.runtimeHealth?.zaloGateway ?? "idle"}</strong> · TG: <strong>{snap.runtimeHealth?.telegramBot ?? "idle"}</strong> · RAM: <strong>{snap.runtimeHealth?.ramUsedPct ?? 0}%</strong> · Disk trống: <strong>{snap.runtimeHealth?.diskFreeGb ?? 0}GB</strong>
+              </div>
+            </div>
+          </div>
+
+          {(snap.activityLog?.length ?? 0) > 0 && (
+            <div className="rounded-xl border border-hairline/40 bg-card p-3 text-xs space-y-1.5">
+              <div className="font-medium text-ink">Nhật ký Hoạt động Hệ thống (Tiếng Việt)</div>
+              {snap.activityLog?.slice(0, 6).map((a, idx) => (
+                <div key={idx} className="flex items-center justify-between gap-2 border-t border-hairline/30 pt-1 text-[11px]">
+                  <span className="text-ink">{a.summaryVi}</span>
+                  <span className="text-ink-tertiary shrink-0">{new Date(a.ts).toLocaleTimeString("vi-VN")}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="rounded-xl border border-hairline/40 bg-card p-3 text-xs space-y-2">
             <div className="flex items-center gap-1.5 font-medium text-ink">

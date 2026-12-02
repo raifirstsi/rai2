@@ -1,11 +1,12 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, scryptSync } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { freemem, tmpdir, totalmem } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts";
 import { getEnterpriseBrainStore } from "./enterprise-brain.ts";
-import { getEnterpriseGovernanceStore } from "./enterprise-governance.ts";
+import { getEnterpriseGovernanceStore, getExecutionTelemetrySummary, listExecutionTraces, type EnterpriseExecutionTrace } from "./enterprise-governance.ts";
+import { getSchedulerLaneStats } from "./enterprise-scheduler-lanes.ts";
 import { getEnterpriseOmnichannelGateway } from "./enterprise-omnichannel.ts";
 import { getEnterpriseTeamOrchestrator } from "./enterprise-team.ts";
 
@@ -84,6 +85,22 @@ export interface CeoConsoleSnapshot {
     totalOutputTokens: number;
     byModel: Array<{ model: string; turns: number; costUsd: number }>;
   };
+  telemetry: {
+    totalRequests: number;
+    avgLatencyMs: number;
+    errorRatePct: number;
+    totalTokens: number;
+  };
+  runtimeHealth: {
+    zaloGateway: "ok" | "idle";
+    telegramBot: "ok" | "idle";
+    llmProviders: "ok" | "degraded";
+    diskFreeGb: number;
+    ramUsedPct: number;
+    schedulerLanes: ReturnType<typeof getSchedulerLaneStats>;
+  };
+  activityLog: Array<{ ts: number; actor: string; action: string; summaryVi: string }>;
+  recentTraces: EnterpriseExecutionTrace[];
 }
 
 function deriveMasterKek(filePath: string): Buffer {
@@ -519,6 +536,48 @@ export class EnterpriseSovereigntyManager {
           costUsd: Number(v.costUsd.toFixed(6)),
         })),
       },
+      telemetry: getExecutionTelemetrySummary(),
+      runtimeHealth: (() => {
+        const chs = Object.values(omni.channels);
+        const hasZalo = chs.some((c) => c.platform === "zalo" && c.enabled);
+        const hasTg = chs.some((c) => c.platform === "telegram" && c.enabled);
+        let diskFreeGb = 0;
+        try {
+          const st = statfsSync(process.cwd());
+          diskFreeGb = Number(((Number(st.bavail) * Number(st.bsize)) / 1024 ** 3).toFixed(1));
+        } catch {}
+        const totMem = totalmem();
+        const ramUsedPct = totMem > 0 ? Math.round(((totMem - freemem()) / totMem) * 100) : 0;
+        const tel = getExecutionTelemetrySummary();
+        return {
+          zaloGateway: hasZalo ? "ok" : "idle",
+          telegramBot: hasTg ? "ok" : "idle",
+          llmProviders: tel.errorRatePct > 25 ? "degraded" : "ok",
+          diskFreeGb,
+          ramUsedPct,
+          schedulerLanes: getSchedulerLaneStats(),
+        };
+      })(),
+      activityLog: auditRecs.slice(-12).reverse().map((e) => {
+        const mapVi: Record<string, string> = {
+          "enterprise.prompt_injection_detected": "Hệ thống bảo mật vừa phát hiện và chặn mẫu Prompt Injection",
+          "enterprise.custom_tool_invoked": "AI đã gọi công cụ phần mềm ngoài an toàn",
+          "enterprise.custom_tool_ssrf_blocked": "Đã chặn nỗ lực truy cập địa chỉ nội bộ (Anti-SSRF)",
+          "enterprise.team_task_created": "Đã giao đầu việc mới cho Đội ngũ AI",
+          "enterprise.team_task_completed": "Đội ngũ AI đã hoàn tất một đầu việc",
+          "enterprise.omnichannel_pairing_approved": "Quản trị viên đã duyệt khách/nhân viên mới vào nhóm chat",
+          "enterprise.omnichannel_session_reset": "Đã làm mới ngữ cảnh phiên chat đa kênh",
+          "enterprise.webhook_ingest_accepted": "Đã tiếp nhận sự kiện webhook từ phần mềm ngoài",
+          "enterprise.sovereign_export": "Giám đốc đã xuất gói dữ liệu chủ quyền",
+        };
+        return {
+          ts: e.timestamp,
+          actor: e.actor,
+          action: e.action,
+          summaryVi: mapVi[e.action] || `${e.actor} thực hiện thao tác: ${e.action}`,
+        };
+      }),
+      recentTraces: listExecutionTraces(20),
     };
   }
 

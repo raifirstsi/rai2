@@ -389,3 +389,127 @@ export function getEnterpriseGovernanceStore(): EnterpriseGovernanceStore {
 export function resetEnterpriseGovernanceStoreForTest(): void {
   globalGovernanceStore = null;
 }
+
+export type ReasoningEffort = "low" | "medium" | "high";
+
+export interface BotRuntimePolicy {
+  botId: string;
+  fallbackEngineIds?: string[];
+  reasoningEffort?: ReasoningEffort;
+}
+
+export interface EnterpriseExecutionTrace {
+  id: string;
+  ts: number;
+  sessionId: string;
+  userId: string;
+  botId: string;
+  modelProvider: string;
+  reasoningEffort: ReasoningEffort;
+  stages: string[];
+  tokenCount: number;
+  durationMs: number;
+  toolsInvoked: string[];
+  blockedReason?: string;
+}
+
+export interface PrunableChatMessage {
+  role: string;
+  content: string;
+  pinned?: boolean;
+}
+
+const LOCAL_ENGINE_HINT_RE = /(?:ollama|vllm|local|lmstudio|llama.cpp)/i;
+
+export function resolveModelFailoverChain(input: {
+  primaryEngineId: string;
+  fallbackEngineIds?: string[];
+  dataTier: DataClassificationTier;
+  requireLocalLlmForConfidential?: boolean;
+}): { chain: string[]; blockedCloudFallback: boolean } {
+  const rawChain = [input.primaryEngineId, ...(input.fallbackEngineIds ?? [])]
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const deduped = Array.from(new Set(rawChain));
+  if (input.dataTier === "confidential" && input.requireLocalLlmForConfidential) {
+    const localOnly = deduped.filter((id) => LOCAL_ENGINE_HINT_RE.test(id));
+    return {
+      chain: localOnly,
+      blockedCloudFallback: localOnly.length < deduped.length,
+    };
+  }
+  return { chain: deduped, blockedCloudFallback: false };
+}
+
+export function pruneConversationHistory<T extends PrunableChatMessage>(
+  messages: T[],
+  maxRecentTurns = 12,
+): { kept: T[]; prunedCount: number; summaryNote?: string } {
+  const isProtected = (m: T): boolean =>
+    m.role === "system" ||
+    Boolean(m.pinned) ||
+    /\[(?:APPROVAL_PROPOSE|WORK_UPDATE|TEAM_DELEGATE)|Margin Guard|ABAC|ApprovalCard/i.test(m.content);
+
+  const protectedMsgs: T[] = [];
+  const regularMsgs: T[] = [];
+  for (const m of messages) {
+    if (isProtected(m)) {
+      protectedMsgs.push(m);
+    } else {
+      regularMsgs.push(m);
+    }
+  }
+  const cap = Math.max(2, maxRecentTurns);
+  const prunedCount = Math.max(0, regularMsgs.length - cap);
+  const recentRegular = regularMsgs.slice(-cap);
+  const kept = [...protectedMsgs, ...recentRegular];
+  return {
+    kept,
+    prunedCount,
+    ...(prunedCount > 0 ? { summaryNote: `[PruneStage: Đã nén ${prunedCount} lượt hội thoại cũ, giữ nguyên system prompt & thẻ duyệt]` } : {}),
+  };
+}
+
+const traceBuffer: EnterpriseExecutionTrace[] = [];
+
+export function recordExecutionTrace(trace: Omit<EnterpriseExecutionTrace, "id" | "ts">): EnterpriseExecutionTrace {
+  const rec: EnterpriseExecutionTrace = {
+    id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    ts: Date.now(),
+    ...trace,
+  };
+  traceBuffer.push(rec);
+  if (traceBuffer.length > 300) {
+    traceBuffer.splice(0, traceBuffer.length - 300);
+  }
+  return rec;
+}
+
+export function listExecutionTraces(limit = 50): EnterpriseExecutionTrace[] {
+  return traceBuffer.slice(-Math.max(1, Math.min(200, limit))).reverse();
+}
+
+export function getExecutionTelemetrySummary(): {
+  totalRequests: number;
+  avgLatencyMs: number;
+  errorRatePct: number;
+  totalTokens: number;
+} {
+  if (traceBuffer.length === 0) {
+    return { totalRequests: 0, avgLatencyMs: 0, errorRatePct: 0, totalTokens: 0 };
+  }
+  const totalRequests = traceBuffer.length;
+  const totalLatency = traceBuffer.reduce((s, t) => s + t.durationMs, 0);
+  const totalTokens = traceBuffer.reduce((s, t) => s + t.tokenCount, 0);
+  const errorCount = traceBuffer.filter((t) => Boolean(t.blockedReason)).length;
+  return {
+    totalRequests,
+    avgLatencyMs: Math.round(totalLatency / totalRequests),
+    errorRatePct: Number(((errorCount / totalRequests) * 100).toFixed(1)),
+    totalTokens,
+  };
+}
+
+export function resetExecutionTracesForTest(): void {
+  traceBuffer.length = 0;
+}

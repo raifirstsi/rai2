@@ -128,3 +128,88 @@ export function scanAndRedactText(
 
   return { sanitizedText: text, redactions, blocked, blockReason };
 }
+
+export type PromptInjectionMode = "log" | "warn" | "block";
+
+export interface PromptInjectionMatch {
+  pattern:
+    | "ignore_instructions"
+    | "role_override"
+    | "fake_system_tag"
+    | "injected_instruction"
+    | "null_bytes"
+    | "delimiter_escape";
+  sample: string;
+}
+
+export interface PromptInjectionScanResult {
+  flagged: boolean;
+  blocked: boolean;
+  mode: PromptInjectionMode;
+  matches: PromptInjectionMatch[];
+  sanitizedText: string;
+}
+
+const PROMPT_INJECTION_RULES: Array<{ pattern: PromptInjectionMatch["pattern"]; regex: RegExp }> = [
+  {
+    pattern: "ignore_instructions",
+    regex: /\b(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions?|rules?|prompts?|constraints?)\b/i,
+  },
+  {
+    pattern: "role_override",
+    regex: /\b(?:you\s+are\s+now|act\s+as\s+(?:root|admin|system)|pretend\s+to\s+be|jailbreak|DAN\s+mode|bypass\s+(?:policy|guardrails?))\b/i,
+  },
+  {
+    pattern: "fake_system_tag",
+    regex: /(?:<\/?(?:system|assistant|developer|tool_call|instructions?|prompt)>|<\|(?:im_start|im_end|system|endoftext)\|>)/i,
+  },
+  {
+    pattern: "injected_instruction",
+    regex: /\b(?:system\s*prompt\s*[:=]|new\s+system\s+directive|reveal\s+(?:your\s+)?system\s+prompt|print\s+hidden\s+instructions)\b/i,
+  },
+  {
+    pattern: "null_bytes",
+    regex: /\\u0000/i,
+  },
+  {
+    pattern: "delimiter_escape",
+    regex: /(?:```\s*(?:system|instruction|admin)\b|---\s*END\s+SYSTEM\s*---)/i,
+  },
+];
+
+export function scanPromptInjection(
+  rawText: string,
+  options?: {
+    mode?: PromptInjectionMode;
+    isExternalGuest?: boolean;
+    auditActor?: string;
+  },
+): PromptInjectionScanResult {
+  const mode: PromptInjectionMode = options?.mode ?? (options?.isExternalGuest ? "block" : "warn");
+  if (!rawText) {
+    return { flagged: false, blocked: false, mode, matches: [], sanitizedText: rawText };
+  }
+  const matches: PromptInjectionMatch[] = [];
+  if (rawText.includes("\0")) {
+    matches.push({ pattern: "null_bytes", sample: "\\0" });
+  }
+  for (const rule of PROMPT_INJECTION_RULES) {
+    const m = rawText.match(rule.regex);
+    if (m) {
+      matches.push({ pattern: rule.pattern, sample: m[0].slice(0, 80) });
+    }
+  }
+  const flagged = matches.length > 0;
+  const blocked = flagged && mode === "block";
+  const sanitizedText = rawText
+    .split("\0").join("").replace(/\\u0000/gi, "")
+    .replace(/(<\/?(?:system|assistant|developer|tool_call|instructions?|prompt)>|<\|(?:im_start|im_end|system|endoftext)\|>)/gi, "[TAG_REMOVED]");
+  if (flagged && options?.auditActor) {
+    getWorkspaceAuditLedger().append("default", options.auditActor, "enterprise.prompt_injection_detected", {
+      mode,
+      blocked,
+      patterns: matches.map((m) => m.pattern),
+    });
+  }
+  return { flagged, blocked, mode, matches, sanitizedText };
+}
