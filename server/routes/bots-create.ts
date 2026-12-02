@@ -21,7 +21,7 @@ import type { TeamPeople } from "../team-people.ts";
 import { writeMemoryFile, writeMemoryTopic } from "../workspace.ts";
 import { refusalBody, userError } from "../user-errors.ts";
 import type { ServerErrorBody } from "../../shared/server-text.ts";
-import { getRai2EntitlementSnapshot, isEnterpriseBotRequest, requireEnterpriseVip } from "../rai2-entitlement.ts";
+import { getRai2EntitlementSnapshot, isEnterpriseBotRequest, isEnterpriseVipAllowed, requireEnterpriseVip } from "../rai2-entitlement.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export type ModelSelectionCheck = { ok: true; selection: ModelSelection } | ({ ok: false; status: number } & ServerErrorBody);
@@ -100,6 +100,16 @@ export function createBotCreateRoutes(deps: BotCreateRouteDeps): RouteHandler {
       if ("error" in kept) return json(res, kept.error.includes("already") ? 409 : 400, { error: kept.error });
       const { id: _id, threadId: _threadId, ...rest } = body;
       body = rest;
+      const explicitSettings =
+        body.settings && typeof body.settings === "object" && !Array.isArray(body.settings)
+          ? (body.settings as Record<string, unknown>)
+          : {};
+      const explicitZoneProvided =
+        (body.zone !== undefined && body.zone !== null) ||
+        (explicitSettings.zone !== undefined && explicitSettings.zone !== null);
+      const explicitSectionProvided =
+        (body.section !== undefined && body.section !== null && String(body.section).trim().length > 0) ||
+        (explicitSettings.section !== undefined && explicitSettings.section !== null && String(explicitSettings.section).trim().length > 0);
       const template = resolveBotCreationDefaults(cfg.newBotDefaults, body);
       const settings = template.profile;
       if (auth.kind === "session" && !auth.scopes.includes("admin")) {
@@ -133,6 +143,9 @@ export function createBotCreateRoutes(deps: BotCreateRouteDeps): RouteHandler {
         return json(res, 400, { error: "Invalid MCP server selection" });
       }
       if (settings.managedSections?.length) {
+        if (settings.managedSections.some(name => name !== "" && isEnterpriseBotRequest({ section: name })) && requireEnterpriseVip(res, json)) {
+          return;
+        }
         if (!settings.chiefOfStaff || settings.managedSections.some(name => name !== "" && !store.sections.includes(name))) {
           return json(res, 400, userError("serverError.department.chiefOnlyExtra"));
         }
@@ -173,6 +186,18 @@ export function createBotCreateRoutes(deps: BotCreateRouteDeps): RouteHandler {
       } else if (settings.zone !== undefined && settings.zone !== null) {
         if (typeof settings.zone === "number" && settings.zone >= 1 && settings.zone <= 7) {
           zone = Math.round(settings.zone);
+        }
+      }
+      // On Personal/Starter plans, stale Enterprise section/zone inherited only from saved newBotDefaults
+      // must not block free personal bot creation. Explicit Enterprise requests remain strictly gated.
+      if (!isEnterpriseVipAllowed()) {
+        if (!explicitZoneProvided && zone !== undefined) {
+          zone = undefined;
+          delete settings.zone;
+        }
+        if (!explicitSectionProvided && section && isEnterpriseBotRequest({ section })) {
+          section = undefined;
+          delete settings.section;
         }
       }
       if (

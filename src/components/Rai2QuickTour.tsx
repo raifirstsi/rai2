@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, ArrowRight, Building2, CheckCircle2, HelpCircle, MessageSquare, ShieldCheck, Smartphone, Sparkles, X } from "lucide-react";
 import { effectiveLanguage, useLanguageChoice } from "@/lib/language-preference";
 import { useStore } from "@/state/store";
+import { useRai2Mode } from "@/lib/rai2-mode";
+import { openRai2VipUpgradeModal } from "./Rai2ModeSwitcher";
 
 const STORAGE_KEY = "rai2_quick_tour_done_v1";
 const TOGGLE_EVENT = "rai2:toggle-quick-tour";
@@ -205,12 +207,22 @@ export function Rai2QuickTour() {
       return false;
     }
   });
+  const { enterpriseAllowed } = useRai2Mode();
   const [mode, setMode] = useState<TourMode>("general");
   const [stepIdx, setStepIdx] = useState(0);
 
   useEffect(() => {
+    if (!enterpriseAllowed && mode === "enterprise") {
+      setMode("general");
+      setStepIdx(0);
+    }
+  }, [enterpriseAllowed, mode]);
+
+  useEffect(() => {
     const onToggle = (ev: Event) => {
-      const requestedMode = (ev as CustomEvent<{ mode?: TourMode }>).detail?.mode;
+      const rawMode = (ev as CustomEvent<{ mode?: TourMode }>).detail?.mode;
+      const requestedMode: TourMode | undefined =
+        rawMode === "enterprise" && !enterpriseAllowed ? "general" : rawMode;
       setOpen((prev) => {
         if (requestedMode && prev && mode !== requestedMode) {
           setMode(requestedMode);
@@ -232,7 +244,7 @@ export function Rai2QuickTour() {
     };
     window.addEventListener(TOGGLE_EVENT, onToggle);
     return () => window.removeEventListener(TOGGLE_EVENT, onToggle);
-  }, [mode]);
+  }, [mode, enterpriseAllowed]);
 
   const steps = mode === "enterprise" ? ENTERPRISE_TOUR_STEPS : QUICK_TOUR_STEPS;
   const step = steps[stepIdx] ?? steps[0];
@@ -265,6 +277,10 @@ export function Rai2QuickTour() {
   };
 
   const switchMode = (nextMode: TourMode) => {
+    if (nextMode === "enterprise" && !enterpriseAllowed) {
+      openRai2VipUpgradeModal();
+      return;
+    }
     setMode(nextMode);
     setStepIdx(0);
     if (nextMode === "enterprise" && ENTERPRISE_TOUR_STEPS[0]?.enterpriseTab) {
@@ -312,7 +328,9 @@ export function Rai2QuickTour() {
                   mode === "enterprise" ? "bg-accent text-white" : "text-ink-secondary hover:text-ink"
                 }`}
               >
-                {isVi ? "Chuyên sâu Enterprise (8 bước)" : "Enterprise Deep Dive (8)"}
+                {enterpriseAllowed
+                  ? (isVi ? "Chuyên sâu Enterprise (8 bước)" : "Enterprise Deep Dive (8)")
+                  : (isVi ? "Enterprise (VIP)" : "Enterprise (VIP)")}
               </button>
             </div>
             <button

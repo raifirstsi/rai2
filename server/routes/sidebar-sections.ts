@@ -4,6 +4,7 @@ import type { WireBot } from "../../shared/wire.ts";
 import type { BotRecord, Store } from "../store.ts";
 import type { TeamComputers } from "../team-computers.ts";
 import { USER_ERROR, userError, type UserErrorKey } from "../user-errors.ts";
+import { isEnterpriseBotRequest, requireEnterpriseVip } from "../rai2-entitlement.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 const STORE_REFUSALS: readonly UserErrorKey[] = ["serverError.department.notFound", "serverError.department.nameRule",
@@ -43,6 +44,7 @@ export function createSidebarSectionRoutes(deps: SidebarSectionRouteDeps): Route
         const parsed = z.object({ name: z.string().trim().min(1).max(60) }).strict().safeParse(await readBody(req));
         if (!parsed.success) return json(res, 400, userError("serverError.department.nameLength"));
         nextName = parsed.data.name;
+        if (isEnterpriseBotRequest({ section: nextName }) && requireEnterpriseVip(res, json)) return;
       }
       const error = nextName === null ? store.deleteSection(section) : store.renameSection(section, nextName, teamComputers);
       if (error) return json(res, error === "No such department" ? 404 : 409, storeRefusal(error));
@@ -54,6 +56,9 @@ export function createSidebarSectionRoutes(deps: SidebarSectionRouteDeps): Route
       const ids = z.array(z.string().regex(/^[\w-]+$/)).max(MAX_WORKSPACE_BOTS);
       const parsed = z.object({ addBotIds: ids, removeBotIds: ids }).strict().safeParse(await readBody(req));
       if (!parsed.success) return json(res, 400, { error: "Provide addBotIds and removeBotIds" });
+      if (parsed.data.addBotIds.length > 0 && isEnterpriseBotRequest({ section }) && requireEnterpriseVip(res, json)) {
+        return;
+      }
       for (const [botIds, destination] of [[parsed.data.addBotIds, section], [parsed.data.removeBotIds, undefined]] as const) {
         for (const id of botIds) {
           const bot = store.bot(id);
@@ -77,6 +82,7 @@ export function createSidebarSectionRoutes(deps: SidebarSectionRouteDeps): Route
       }
       const botIds = [...new Set(parsed.data.botIds)];
       if (!name && !botIds.length) return json(res, 400, { error: "Department name is required" });
+      if (name && isEnterpriseBotRequest({ section: name }) && requireEnterpriseVip(res, json)) return;
       for (const botId of botIds) {
         const bot = store.bot(botId);
         if (bot) assertTeamComputerChangeIdle(bot, { ...bot, section: name || undefined });

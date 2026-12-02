@@ -11,6 +11,7 @@ import { UNDO_STALE, type DirectApply } from "./direct-apply.ts";
 import { harnessCapabilityLines, type DriverCapabilities } from "./harness-capabilities.ts";
 import { redactSecretsInText } from "./redact.ts"; import { chiefLevel } from "./chief-level.ts"; import { defaultBotRefusal } from "./default-bot.ts";
 import type { BotLimit } from "./host/starter-bot-limit.ts";
+import { getRai2EntitlementSnapshot, isEnterpriseBotRequest, isEnterpriseVipAllowed } from "./rai2-entitlement.ts";
 import type { BotRecord, OptionCardData } from "./store.ts";
 import type { TeamSetupFields, TeamSetupOperation, TeamSetupRequest, TeamSetupResult, TeamSetupUndo } from "../shared/team-setup.ts";
 
@@ -147,7 +148,12 @@ export class TeamSetupRequestService {
     if (confirming && teamSetupRevision(chief, this.requesterScope(request)) !== request.requesterRevision) throw new TeamSetupError("The Chief's settings changed. This setup was cancelled; review a new proposal.", 409);
     const existingTeams = new Set(this.options.teams().map(section));
     if (new Set([...(chief.managedSections ?? []), ...request.newTeams]).size > 100) throw new TeamSetupError("A Chief may coordinate at most 100 additional teams", 409);
-    for (const name of request.newTeams) if (existingTeams.has(name)) throw new TeamSetupError(`Team ${JSON.stringify(name)} now exists. Review a new proposal.`, 409);
+    for (const name of request.newTeams) {
+      if (isEnterpriseBotRequest({ section: name }) && !isEnterpriseVipAllowed()) {
+        throw new TeamSetupError("Chế độ Enterprise (7 Vùng phòng ban) chỉ dành cho gói Enterprise VIP.", 403, "ENTERPRISE_VIP_REQUIRED");
+      }
+      if (existingTeams.has(name)) throw new TeamSetupError(`Team ${JSON.stringify(name)} now exists. Review a new proposal.`, 409);
+    }
     const allowed = (name?: string) => request.newTeams.includes(section(name)) || this.options.hasTeamAuthority(chief, name);
     const targets = new Set<string>();
     const projected = this.options.store.bots.map((bot) => ({ id: bot.id, name: bot.name, section: section(bot.section), chiefOfStaff: bot.chiefOfStaff, hidden: bot.hidden, createdBy: bot.createdBy, reportsTo: bot.reportsTo }));
@@ -168,6 +174,9 @@ export class TeamSetupRequestService {
       if (fields.chiefOfStaff !== undefined && !chief.chiefOfStaff) throw new TeamSetupError(`Only the Chief of Staff changes who the Chief is; ${chief.name} doesn't.`, 403);
       if (confirming && target) this.options.validateChange?.(target, fields);
       const destination = fields.section ?? target?.section ?? chief.section;
+      if (isEnterpriseBotRequest({ section: destination }) && !isEnterpriseVipAllowed()) {
+        throw new TeamSetupError("Chế độ Enterprise (7 Vùng phòng ban) chỉ dành cho gói Enterprise VIP.", 403, "ENTERPRISE_VIP_REQUIRED");
+      }
       if (!allowed(destination)) throw new TeamSetupError("The destination team is outside this Chief's authorized scope", 403);
       if (!request.newTeams.includes(section(destination)) && !existingTeams.has(section(destination))) throw new TeamSetupError("The destination team no longer exists", 409);
       const next = { id: operation.botId, name: fields.name ?? target!.name, section: section(destination), chiefOfStaff: fields.chiefOfStaff ?? target?.chiefOfStaff, hidden: false,
@@ -177,6 +186,10 @@ export class TeamSetupRequestService {
     }
     const creating = request.operations.filter((op) => op.action === "create").length;
     if (this.options.store.bots.length + creating > this.options.maxBots) throw new TeamSetupError("This setup exceeds the workspace bot limit", 409);
+    const entSnap = getRai2EntitlementSnapshot();
+    if (creating > 0 && typeof entSnap.maxBots === "number" && entSnap.maxBots > 0 && this.options.store.bots.length + creating > entSnap.maxBots) {
+      throw new TeamSetupError(`License Custom giới hạn tối đa ${entSnap.maxBots} bot.`, 403, "CUSTOM_LICENSE_BOT_LIMIT");
+    }
     const overPlan = this.options.botLimit?.refusal(creating, confirming && !immediate ? "person" : "bot");
     if (overPlan) throw new TeamSetupError(overPlan.error, 409, overPlan.code);
     for (const name of request.newTeams) if (!request.operations.some((op) => section(op.fields.section) === name)) throw new TeamSetupError(`New team ${JSON.stringify(name)} needs a specialist in this setup`);

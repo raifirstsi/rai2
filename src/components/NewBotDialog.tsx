@@ -7,7 +7,7 @@ import { BOT_ROLES, roleProfilePatch } from "@/lib/bot-roles";
 import { readyBot, readyBotTemplate } from "@/lib/ready-bots";
 import { chosenPreset, presetDraftPatch, presetGroups, presetPictureFile, presetSummaryLines, type BotPreset } from "@/lib/bot-presets";
 import { cn } from "@/lib/cn";
-import { t } from "@/lib/i18n";
+import { activeLocale, t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { useAdvancedMode } from "@/lib/interface-mode";
@@ -35,6 +35,7 @@ import { SettingRow } from "./SettingsPrimitives";
 import { NewBotDefaultsRow } from "./AppSettingsRows";
 import { Select } from "./Select";
 import { RAI2_DEPARTMENT_ZONES, buildBotMemoryBundle } from "@/lib/role-context-router";
+import { isEnterpriseSectionName } from "@/lib/rai2-departments";
 import { loadSavedContextVault } from "@/lib/context-vault";
 import { loadSavedTocDiagnosis } from "@/lib/toc-detector";
 
@@ -74,7 +75,7 @@ export function NewBotDialog({ defaultsMode = false, onClose, onCreated, readyBo
   const { isCreator, isEnterprise } = useRai2Mode();
   const advanced = useAdvancedMode();
   const sections = isCreator
-    ? (["Identity", "Soul", "Memory", "Routines", "Model", "Skills", "Voice & alerts"] as const)
+    ? SECTIONS
     : advanced ? SECTIONS : SECTIONS.filter((section) => section !== "Model");
   const choosesVisibility = !defaultsMode && typeof window !== "undefined" && !window.ogb && ownerOrAdmin === true;
   const dialog = useRef<HTMLDivElement>(null);
@@ -86,6 +87,12 @@ export function NewBotDialog({ defaultsMode = false, onClose, onCreated, readyBo
       .then(result => {
         if (cancelled) return;
         const defaults = startingTemplate(result, !defaultsMode);
+        if (!defaultsMode && isCreator) {
+          if (defaults.profile.zone !== undefined) delete defaults.profile.zone;
+          if (isEnterpriseSectionName(defaults.profile.section)) {
+            delete defaults.profile.section;
+          }
+        }
         const ready = defaultsMode || !readyBotId ? undefined : readyBot(readyBotId);
         const next = new BotCreationDraft(ready ? readyBotTemplate(defaults, ready) : defaults, () => render(value => value + 1));
         if (ready) next.role = ready.id;
@@ -93,7 +100,7 @@ export function NewBotDialog({ defaultsMode = false, onClose, onCreated, readyBo
         setReady(true);
       }).catch(cause => { if (!cancelled) setError(String(cause)); });
     return () => { cancelled = true; };
-  }, [defaultsMode, readyBotId]);
+  }, [defaultsMode, readyBotId, isCreator]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => () => draft.dispose(), [draft]);
   // Disabling the focused Create button drops focus to the page in Chromium.
@@ -128,6 +135,12 @@ export function NewBotDialog({ defaultsMode = false, onClose, onCreated, readyBo
     try {
       if (defaultsMode) await api("/api/config", { method: "PATCH", body: JSON.stringify({ newBotDefaults: await preparedBotTemplate(draft) }) });
       else {
+        if (isCreator) {
+          const isStaleEntSection = isEnterpriseSectionName(draft.bot.section);
+          if (draft.bot.zone !== undefined || isStaleEntSection) {
+            draft.patch({ ...(isStaleEntSection ? { section: undefined } : {}), zone: undefined });
+          }
+        }
         const { bot, warnings } = await createConfiguredBot(draft, undefined, undefined, undefined, visibility?.ok ? visibility.visibility : undefined,
           team ? reportsToFor(chosenOwner, draft.bot.section, parent.state.bots, team) ?? undefined : undefined);
         announceNewBot(parent.dispatch, bot, warnings, { showThreads, source: draft.preset ? "preset" : draft.role ? "template" : "blank", role: draft.role });
@@ -157,7 +170,8 @@ export function NewBotDialog({ defaultsMode = false, onClose, onCreated, readyBo
       else parent.dispatch(action);
     },
   };
-  const title = defaultsMode ? t("newBot.defaults") : isCreator ? "Cá nhân" : t("sidebar.newBot");
+  const isEn = activeLocale().toLowerCase().startsWith("en");
+  const title = defaultsMode ? t("newBot.defaults") : isCreator ? (isEn ? "Create Personal Bot" : "Tạo Bot Tự Do (Cá Nhân)") : t("sidebar.newBot");
   return <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-3 sm:p-5" hidden={!defaultsMode && parent.state.appSettingsOpen}>
     <div ref={dialog} role="dialog" aria-modal="true" aria-label={title} aria-busy={saving} tabIndex={-1}
       className="flex h-[min(760px,94dvh)] w-full max-w-[900px] flex-col overflow-hidden rounded-2xl border border-hairline/50 bg-panel shadow-2xl outline-none">
@@ -273,9 +287,9 @@ function DraftSection({ active, draft, defaultsMode, isEnterprise, owner }: { ac
       </label>
     ) : (
       <label className="block text-[13px] text-ink-secondary">Thư mục / Nhóm Bot Cá Nhân
-        <Select size="lg" className="mt-1.5 w-full" value={RAI2_DEPARTMENT_ZONES.some(z => z.name === (bot.section ?? "")) ? "" : (bot.section ?? "")} onChange={event => draft.patch({ section: event.target.value || undefined, zone: undefined })}>
+        <Select size="lg" className="mt-1.5 w-full" value={isEnterpriseSectionName(bot.section) ? "" : (bot.section ?? "")} onChange={event => draft.patch({ section: event.target.value || undefined, zone: undefined })}>
           <option value="">Trợ lý Cá Nhân (Mặc định)</option>
-          {[...new Set([...(state.sections ?? []), ...state.bots.map(b => b.section ?? "")])].filter(Boolean).filter(s => !RAI2_DEPARTMENT_ZONES.some(z => z.name === s)).map(name => <option key={name}>{name}</option>)}
+          {[...new Set([...(state.sections ?? []), ...state.bots.map(b => b.section ?? "")])].filter(Boolean).filter(s => !isEnterpriseSectionName(s)).map(name => <option key={name}>{name}</option>)}
         </Select>
         <span className="mt-1 block text-[11px] text-ink-tertiary">
           Chế độ Cá nhân hoàn toàn độc lập với doanh nghiệp (tự cấu hình Soul, Memory &amp; Routines riêng).
@@ -350,9 +364,14 @@ function StartingRole({ draft, defaultsMode }: { draft: BotCreationDraft; defaul
     }
   };
   const roles = BOT_ROLES.map(role => <option key={role.id} value={role.id}>{role.title}</option>);
+  const selectedRoleValue = draft.preset
+    ? `preset:${draft.preset.id}`
+    : draft.role && BOT_ROLES.some(role => role.id === draft.role)
+      ? draft.role
+      : "";
   return <div>
     <label className="block text-[13px] text-ink-secondary">{t("newBot.startingRole")}
-      <Select size="lg" className="mt-1.5 w-full" value={draft.preset ? `preset:${draft.preset.id}` : ""} onChange={event => void choose(event.target.value)}>
+      <Select size="lg" className="mt-1.5 w-full" value={selectedRoleValue} onChange={event => void choose(event.target.value)}>
         <option value="">{t("newBot.customSettings")}</option>
         {presetGroups(presets).map(group => <optgroup key={group.label} label={group.label}>
           {group.presets.map(preset => <option key={preset.id} value={`preset:${preset.id}`}>{preset.name}</option>)}

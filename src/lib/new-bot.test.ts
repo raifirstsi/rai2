@@ -118,12 +118,12 @@ describe("New bot", () => {
   it.each(["POST", "PATCH"] as const)("a failure (%s) shows one plain error and leaves no bot behind", async (on) => {
     const { calls, request } = server({}, { on, error: "this workspace is limited to 200 bots" });
     const sent = await newBot(request);
-    expect(sent).toEqual([{ type: "error", message: "Couldn't make a new bot: this workspace is limited to 200 bots" }]);
+    expect(sent).toEqual([{ type: "error", message: "Couldn't make a new RAI: this workspace is limited to 200 bots" }]);
     if (on === "PATCH") expect(calls.at(-1)).toMatchObject({ method: "DELETE", path: "/api/bots/created" });
     expect(fixture.track).not.toHaveBeenCalled();
     const onError = vi.fn();
     expect(await newBot(server({}, { on, error: "offline" }).request, { onError })).toEqual([]);
-    expect(onError).toHaveBeenCalledWith("Couldn't make a new bot: offline");
+    expect(onError).toHaveBeenCalledWith("Couldn't make a new RAI: offline");
   });
 
   it("starts a bot whose defaults say Auto on this computer on Ask, and says so", async () => {
@@ -138,7 +138,28 @@ describe("New bot", () => {
     vi.stubGlobal("window", { ogb: { remoteClient: { active: true } } });
     const { calls, request } = server();
     const sent = await newBot(request, { section: "Sales" });
-    expect(calls).toEqual([{ method: "POST", path: "/api/bots", body: { section: "Sales" } }]);
+    expect(calls).toEqual([{ method: "POST", path: "/api/bots", body: { section: "Sales", language: "en" } }]);
     expect(sent.map((action) => action.type)).toEqual(["botAdded"]);
+  });
+
+  it("strips stale Enterprise section/zone inherited from defaults when creating a free bot in Personal mode", async () => {
+    const { setRai2Mode } = await import("./rai2-mode");
+    setRai2Mode("creator");
+    try {
+      const { calls, request } = server({
+        defaults: {
+          profile: { section: "Phòng Kinh Doanh & Chốt Hợp Đồng", zone: 3 },
+          memory: {},
+          skills: [],
+          routines: [],
+        },
+      });
+      await newBot(request);
+      const post = calls.find((call) => call.method === "POST");
+      expect(post?.body?.section).toBeUndefined();
+      expect(post?.body?.zone).toBeUndefined();
+    } finally {
+      setRai2Mode("enterprise");
+    }
   });
 });

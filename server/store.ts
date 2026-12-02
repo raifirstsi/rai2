@@ -1,3 +1,4 @@
+import { isEnterpriseBotRequest } from "./rai2-entitlement.ts";
 import { chmodSync, existsSync, readFileSync, mkdirSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path"; import { isDeepStrictEqual } from "node:util";
 
@@ -1598,8 +1599,12 @@ export class Store {
     const targetSection = sectionKey(section);
     const selected = targets as BotRecord[];
     const patches = new Map<string, Partial<BotRecord>>();
+    const targetIsEnterprise = Boolean(targetSection && isEnterpriseBotRequest({ section: targetSection }));
     for (const bot of selected) {
-      patches.set(bot.id, { section: targetSection || undefined });
+      patches.set(bot.id, {
+        section: targetSection || undefined,
+        ...(!targetIsEnterprise && bot.zone !== undefined ? { zone: undefined } : {}),
+      });
     }
     if (chiefConflict(this.bots.map((bot) => ({ ...bot, ...patches.get(bot.id) })))) return { ok: false, reason: "chief-conflict" };
 
@@ -1635,8 +1640,12 @@ export class Store {
       if (adds.has(id) && removes.has(id)) return { ok: false, reason: "membership-changed" };
       if (removes.has(id) && sectionKey(bot.section) !== key) return { ok: false, reason: "membership-changed" };
     }
-    const next = this.bots.map(bot => ids.has(bot.id)
-      ? { ...bot, section: adds.has(bot.id) ? key : undefined } : bot);
+    const next = this.bots.map(bot => {
+      if (!ids.has(bot.id)) return bot;
+      const nextSection = adds.has(bot.id) ? key : undefined;
+      const keepZone = Boolean(nextSection && isEnterpriseBotRequest({ section: nextSection }));
+      return { ...bot, section: nextSection, ...(!keepZone && bot.zone !== undefined ? { zone: undefined } : {}) };
+    });
     if (chiefConflict(next)) return { ok: false, reason: "chief-conflict" };
     if (ids.size) {
       this.saveBots(next);

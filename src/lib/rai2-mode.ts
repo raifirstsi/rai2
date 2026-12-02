@@ -40,6 +40,11 @@ export function syncRai2PlanSnapshot(next: Rai2PlanStatus | null | undefined): v
   planSnapshot = normalized;
   if (normalized && normalized.managed && !normalized.enterpriseAccess) {
     sessionChoice = "creator";
+    try {
+      storage()?.setItem(RAI2_OPERATING_MODE_KEY, "creator");
+    } catch {
+      // Non-blocking for environments without storage
+    }
   }
   notify();
 }

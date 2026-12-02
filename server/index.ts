@@ -327,7 +327,7 @@ import { createVirtualTablesRoutes } from "./routes/virtual-tables-routes.ts"; i
 import { applyEnterpriseInboundDlp, applyEnterpriseOutboundDlp, autoExecuteEnterpriseToolsFromBotReply, autoProposeDecisionFromBotReply, autoProposeKnowledgeFromBotReply, autoHandleTeamTagsFromBotReply, autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection, checkEmployeeTurnAccess, checkEnterpriseTurnPolicy, checkServerMarginGuard, isEnterpriseRuntimeBot, screenEnterpriseInboundPrompt, stripEnterpriseControlTags } from "./enterprise-runtime-hooks.ts"; import { recordExecutionTrace } from "./enterprise-governance.ts";
 const enterpriseWebTurnStartedAt = new Map<string, number>(); import { getPulseScheduler } from "./pulse-scheduler.ts";
 import { getEnterpriseTeamOrchestrator } from "./enterprise-team.ts";
-import { getEnterpriseChatCommandEngine } from "./enterprise-chat-commands.ts"; import { getBudgetGuard } from "./budget-guard.ts"; import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts"; import { RunReaper } from "./agent/reaper.ts"; import { configureRai2Entitlement, getRai2EntitlementSnapshot, refreshRai2Entitlement } from "./rai2-entitlement.ts"; import { decideRoomResponder } from "./decider/room-routing.ts"; import { roomRoutingInput } from "./host/room-routing-input.ts";
+import { getEnterpriseChatCommandEngine } from "./enterprise-chat-commands.ts"; import { getBudgetGuard } from "./budget-guard.ts"; import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts"; import { RunReaper } from "./agent/reaper.ts"; import { configureRai2Entitlement, getRai2EntitlementSnapshot, isEnterpriseBotRequest, isEnterpriseVipAllowed, refreshRai2Entitlement } from "./rai2-entitlement.ts"; import { decideRoomResponder } from "./decider/room-routing.ts"; import { roomRoutingInput } from "./host/room-routing-input.ts";
 import { createLiveSession, liveAttachUrl, liveHistoryFrom, LiveSessionError, type LiveBot, type LiveHistoryMessage } from "./live-call.ts";
 import { LiveCallController, LiveCallSignedOutError, openLiveSocket } from "./live-call-controller.ts";
 import { liveCallSettings, liveSettingsFor, liveSettingsForClient, saveLiveSettings } from "./live-settings.ts"; import { azureLiveCallRefusal, liveScopeRefusal } from "./live-access.ts";
@@ -1369,10 +1369,13 @@ const attributeUsage = createUsageAttribution({ section: (botId) => store.bot(bo
   // The append is async; noteSpend counts the row from memory until it lands, so the cap check sees it.
   noteSpend(DATA_DIR, booked, appendUsage(DATA_DIR, booked));
   try {
-    getBudgetGuard().recordSpend({ workspaceId: "default", turnId: `${row.threadId}:${Date.now()}`, model: booked.model || "claude-3-5-sonnet", promptTokens: booked.input || 0, outputTokens: booked.output || 0 });
-    getWorkspaceAuditLedger().append("default", row.botName || row.botId, "turn_settled", { threadId: row.threadId, model: booked.model, input: booked.input, output: booked.output, costUsd: booked.costUsd });
+    const entSnap = getRai2EntitlementSnapshot();
     const guardBot = store.bot(row.botId);
-    if (getRai2EntitlementSnapshot().enterpriseAccess && isEnterpriseRuntimeBot(guardBot)) {
+    if (entSnap.enterpriseAccess) {
+      getBudgetGuard().recordSpend({ workspaceId: "default", turnId: `${row.threadId}:${Date.now()}`, model: booked.model || "claude-3-5-sonnet", promptTokens: booked.input || 0, outputTokens: booked.output || 0, actualCostUsd: typeof booked.costUsd === "number" && Number.isFinite(booked.costUsd) && booked.costUsd >= 0 ? booked.costUsd : undefined });
+      getWorkspaceAuditLedger().append("default", row.botName || row.botId, "turn_settled", { threadId: row.threadId, model: booked.model, input: booked.input, output: booked.output, costUsd: booked.costUsd });
+    }
+    if (entSnap.enterpriseAccess && isEnterpriseRuntimeBot(guardBot)) {
       const lastBotMsg = store.messagesFor(row.threadId).findLast((m) => m.role === "bot" && m.kind === "text" && typeof m.text === "string");
       if (lastBotMsg?.text) {
         const guardRes = checkServerMarginGuard(lastBotMsg.text, "default", row.botName || row.botId, lastBotMsg.id);
@@ -3685,6 +3688,9 @@ function createChannel(value: unknown): GroupRecord {
     if (section && section.length > 60) {
       throw Object.assign(new Error("context must be at most 60 characters"), { status: 400 });
     }
+    if (section && isEnterpriseBotRequest({ section }) && !isEnterpriseVipAllowed()) {
+      throw Object.assign(new Error("Chế độ Enterprise (7 Vùng phòng ban) chỉ dành cho gói Enterprise VIP."), { status: 403, code: "ENTERPRISE_VIP_REQUIRED" });
+    }
   }
   let setup:
     | { bulletin: string; defaultResponder: GroupDefaultResponder; completed: true }
@@ -3812,7 +3818,12 @@ function updateChannel(groupId: string, value: unknown): GroupRecord {
       const trimmed = body.section.trim();
       if (!trimmed) patch.section = undefined;
       else if (trimmed.length > 60) throw Object.assign(new Error("section must be at most 60 characters"), { status: 400 });
-      else patch.section = trimmed;
+      else {
+        if (isEnterpriseBotRequest({ section: trimmed }) && !isEnterpriseVipAllowed()) {
+          throw Object.assign(new Error("Chế độ Enterprise (7 Vùng phòng ban) chỉ dành cho gói Enterprise VIP."), { status: 403, code: "ENTERPRISE_VIP_REQUIRED" });
+        }
+        patch.section = trimmed;
+      }
     }
   }
   // Admin-only, and the only way a room's floor widens; a Chief's PATCH never has it.
@@ -12541,7 +12552,7 @@ ROUTES.push(createZaloRoutes({
     if (!targetBot) return;
     const author = senderName ? `${senderName} (${senderId})` : senderId;
     const targetWs = wsId || process.env.OMB_SIGNIN_TENANT_SLUG || basename(dirname(DATA_DIR)) || "default";
-    if (getRai2EntitlementSnapshot().enterpriseAccess) {
+    if (getRai2EntitlementSnapshot().enterpriseAccess && isEnterpriseRuntimeBot(targetBot)) {
       const cmdRes = getEnterpriseChatCommandEngine().handleMessage(
         text,
         {

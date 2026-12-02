@@ -115,10 +115,10 @@ describe("PermissionsSection parts", () => {
     expect(host.textContent).toContain("Approval level");
     expect(host.textContent).toContain("Sending on your behalf");
     expect(host.textContent).not.toContain("Chief of Staff");
-    expect(host.textContent).not.toContain("Ask me before contacting other bots");
+    expect(host.textContent).not.toContain("Ask me before contacting other RAIs");
     render(base);
     expect(host.textContent).toContain("Chief of Staff");
-    expect(host.textContent).toContain("Ask me before contacting other bots");
+    expect(host.textContent).toContain("Ask me before contacting other RAIs");
   });
 });
 
@@ -148,7 +148,7 @@ describe("Sending on your behalf", () => {
 
 describe("who a bot talks to", () => {
   const quill: Bot = { ...base, id: "quill", name: "Quill", threadId: "quill-main", tasks: [] };
-  const button = () => [...host.querySelectorAll("button")].find((candidate) => candidate.textContent === "Let it talk to every bot");
+  const button = () => [...host.querySelectorAll("button")].find((candidate) => candidate.textContent === "Let it talk to every RAI");
 
   it("says nothing more for a bot that talks to every bot, the default", () => {
     render(base, false, [quill]);
@@ -165,7 +165,7 @@ describe("who a bot talks to", () => {
 
   it("says so when the list leaves it no one to talk to", () => {
     render({ ...base, peers: [] }, false, [quill]);
-    expect(host.textContent).toContain("Set up not to talk to other bots.");
+    expect(host.textContent).toContain("Set up not to talk to other RAIs.");
     expect(button()).toBeDefined();
   });
 });

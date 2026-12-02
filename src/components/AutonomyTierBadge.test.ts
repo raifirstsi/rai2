@@ -105,4 +105,14 @@ describe("AutonomyTierBadge & Sidebar Integration", () => {
     expect(tooltip).not.toContain("Tự trị");
     expect(tooltip).not.toContain("T1");
   });
+
+  it("hides Enterprise autonomy tier from botTooltip when includeEnterpriseTier = false (Personal mode)", () => {
+    const tooltip = botTooltip(
+      { id: "rai-quote", name: "RAI Quote", title: "Sales", zone: 3, chiefOfStaff: false, modelSelection: { instanceId: "anthropic", model: "claude" } },
+      [],
+      false,
+    );
+    expect(tooltip).not.toContain("Tự trị");
+    expect(tooltip).toContain("RAI Quote");
+  });
 });

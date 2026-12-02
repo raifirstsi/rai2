@@ -19,25 +19,59 @@ export interface Rai2PlanEntitlement {
   upgradeUrl?: string;
 }
 
-const ENTERPRISE_DEPARTMENT_NAMES = new Set([
-  "Văn Phòng Điều Hành & Chiến Lược Của Chủ",
-  "Phòng Marketing & Thu Hút Khách Hàng",
-  "Phòng Kinh Doanh & Chốt Hợp Đồng",
-  "Phòng Thực Thi & Giám Sát Vận Hành",
-  "Phòng Chăm Sóc Khách Hàng & Giữ Chân",
-  "Phòng Tài Chính & Bảo Vệ Dòng Tiền",
-  "Phòng Nhân Sự, Đào Tạo & Văn Hóa",
-]);
+export function normalizeEnterpriseSectionText(raw: string): string {
+  return raw
+    .normalize("NFC")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
 
-const ENTERPRISE_DEPARTMENT_CODES = new Set([
-  "ZONE_1_EXECUTIVE",
-  "ZONE_2_MARKETING",
-  "ZONE_3_SALES",
-  "ZONE_4_OPERATIONS",
-  "ZONE_5_RETENTION",
-  "ZONE_6_FINANCE",
-  "ZONE_7_HR",
-]);
+const ENTERPRISE_DEPARTMENT_NAMES = new Set(
+  [
+    // RAI2_DEPARTMENTS canonical full names
+    "Văn Phòng Điều Hành & Chiến Lược Của Chủ",
+    "Phòng Marketing & Thu Hút Khách Hàng",
+    "Phòng Kinh Doanh & Chốt Hợp Đồng",
+    "Phòng Thực Thi & Giám Sát Vận Hành",
+    "Phòng Chăm Sóc Khách Hàng & Giữ Chân",
+    "Phòng Tài Chính & Bảo Vệ Dòng Tiền",
+    "Phòng Nhân Sự, Đào Tạo & Văn Hóa",
+    // RAI2_DEPARTMENT_ZONES (NewBotDialog Enterprise picker) variants
+    "Văn Phòng Điều Hành & Chiến Lược",
+    "Phòng Marketing & Thu Hút Lead",
+    "Phòng Chăm Sóc Khách Hàng",
+    // HireAgentDialog (activeAgent.departmentName) variants
+    "Văn Phòng Điều Hành",
+    "Phòng Marketing & Thu Hút",
+    "Phòng Kinh Doanh & Bán Hàng",
+    "Phòng Vận Hành & Thi Công",
+    "Phòng Tài Chính & Kế Toán",
+    "Phòng Nhân Sự & Đào Tạo",
+  ].map(normalizeEnterpriseSectionText),
+);
+
+const ENTERPRISE_DEPARTMENT_CODES = new Set(
+  [
+    "ZONE_1_EXECUTIVE",
+    "ZONE_2_MARKETING",
+    "ZONE_3_SALES",
+    "ZONE_4_OPERATIONS",
+    "ZONE_5_RETENTION",
+    "ZONE_6_FINANCE",
+    "ZONE_7_HR",
+    "Z1",
+    "Z2",
+    "Z3",
+    "Z4",
+    "Z5",
+    "Z6",
+    "Z7",
+  ].map(normalizeEnterpriseSectionText),
+);
+
+const ENTERPRISE_ZONE_PREFIX_RE = /^(?:vùng\s*[1-7]\b|zone\s*[1-7]\b|z[1-7]\s+)/i;
 
 const ENTERPRISE_AGENT_KEYS = new Set([
   "rai-strategy",
@@ -65,8 +99,15 @@ export function isEnterpriseBotRequest(input: {
   if (typeof input.id === "string" && ENTERPRISE_AGENT_KEYS.has(input.id.trim().toLowerCase())) return true;
   if (typeof input.role === "string" && ENTERPRISE_AGENT_KEYS.has(input.role.trim().toLowerCase())) return true;
   if (typeof input.section === "string") {
-    const trimmed = input.section.trim();
-    if (ENTERPRISE_DEPARTMENT_NAMES.has(trimmed) || ENTERPRISE_DEPARTMENT_CODES.has(trimmed)) return true;
+    const normalized = normalizeEnterpriseSectionText(input.section);
+    if (
+      normalized.length > 0 &&
+      (ENTERPRISE_DEPARTMENT_NAMES.has(normalized) ||
+        ENTERPRISE_DEPARTMENT_CODES.has(normalized) ||
+        ENTERPRISE_ZONE_PREFIX_RE.test(normalized))
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -258,6 +299,16 @@ export function getRai2EntitlementSnapshot(env: NodeJS.ProcessEnv = runtime.env)
     runtime.cached = readDiskCache();
   }
   if (runtime.cached) {
+    const expiry = Math.max(runtime.cached.paidThrough, runtime.cached.trialThrough);
+    if (runtime.cached.enterpriseAccess && expiry > 0 && expiry <= Date.now()) {
+      return {
+        ...runtime.cached,
+        planId: "none",
+        entitlement: "inactive",
+        enterpriseAccess: false,
+        upgradeUrl: runtime.cached.upgradeUrl ?? defaultUpgradeUrl(env),
+      };
+    }
     return {
       ...runtime.cached,
       ...(runtime.cached.upgradeUrl ? {} : { upgradeUrl: defaultUpgradeUrl(env) }),

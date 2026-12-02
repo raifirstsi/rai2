@@ -1,5 +1,5 @@
 import { getEnterpriseStateStore } from "./enterprise-state.ts";
-import { getRai2EntitlementSnapshot } from "./rai2-entitlement.ts";
+import { getRai2EntitlementSnapshot, isEnterpriseBotRequest, normalizeEnterpriseSectionText } from "./rai2-entitlement.ts";
 import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts";
 import { getBusinessPulseEngine } from "./business-pulse.ts";
 import { getEnterpriseGovernanceStore, resolveSensitivityModelRoute, type DataClassificationTier } from "./enterprise-governance.ts";
@@ -13,16 +13,25 @@ import { recordExecutionTrace } from "./enterprise-governance.ts";
 export interface EnterpriseBotLike {
   id?: string;
   name?: string;
+  role?: string;
+  zone?: number;
   section?: string;
   playbooks?: ReadonlyArray<string | { id?: string; name?: string; title?: string }>;
 }
 
+const ENTERPRISE_ZONE_SECTION_RE = /^(?:vùng\s*[1-7]\b|zone\s*[1-7]\b)/i;
+
 export function isEnterpriseRuntimeBot(bot: EnterpriseBotLike | null | undefined): boolean {
   if (!bot) return false;
-  if (typeof bot.section === "string" && bot.section.trim().length > 0) return true;
+  if (isEnterpriseBotRequest({ id: bot.id, role: bot.role, zone: bot.zone, section: bot.section })) {
+    return true;
+  }
+  if (typeof bot.section === "string" && ENTERPRISE_ZONE_SECTION_RE.test(normalizeEnterpriseSectionText(bot.section))) {
+    return true;
+  }
   if (Array.isArray(bot.playbooks) && bot.playbooks.some((p) => {
     const label = typeof p === "string" ? p : (p?.name ?? p?.title ?? p?.id ?? "");
-    return /toc|margin|vault|enterprise|zone/i.test(label);
+    return /(?:\brai2[_-]?enterprise\b|\benterprise[_-]?os\b|\bmargin[_-]?guard\b|\bcontext[_-]?vault\b|\btoc[_-]?(?:constraint|diagnosis)\b|\bzone[_-]?[1-7]\b)/i.test(label);
   })) {
     return true;
   }
@@ -159,7 +168,7 @@ export function buildEnterprisePromptSection(
   }
 
   try {
-    const brain = getEnterpriseBrainStore().getRelevantContextForBot(bot?.section);
+    const brain = getEnterpriseBrainStore().getRelevantContextForBot(bot?.section ?? undefined);
     if (brain.decisions.length > 0) {
       parts.push(
         "## QUYẾT ĐỊNH CÔNG TY ĐANG CÓ HIỆU LỰC (ORG DECISION LEDGER)\n" +
@@ -185,7 +194,7 @@ export function buildEnterprisePromptSection(
   }
 
   try {
-    const activeTasks = getEnterpriseTeamOrchestrator().getAwarenessSummaryForBot(bot?.section);
+    const activeTasks = getEnterpriseTeamOrchestrator().getAwarenessSummaryForBot(bot?.section ?? undefined);
     if (activeTasks.length > 0) {
       parts.push(
         "### BẢNG PHỐI HỢP CÔNG VIỆC LIÊN BOT (CROSS-BOT AWARENESS)\n" +

@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { configureRai2Entitlement, refreshRai2Entitlement } from "./rai2-entitlement.ts";
 import { getEnterpriseStateStore } from "./enterprise-state.ts";
-import { autoExecuteEnterpriseToolsFromBotReply, autoHandleTeamTagsFromBotReply, autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection, checkEnterpriseToolAccess, checkServerMarginGuard, screenEnterpriseInboundPrompt, stripEnterpriseControlTags } from "./enterprise-runtime-hooks.ts";
+import { autoExecuteEnterpriseToolsFromBotReply, autoHandleTeamTagsFromBotReply, autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection,
+  isEnterpriseRuntimeBot, checkEnterpriseToolAccess, checkServerMarginGuard, screenEnterpriseInboundPrompt, stripEnterpriseControlTags } from "./enterprise-runtime-hooks.ts";
 import { getEnterpriseTeamOrchestrator } from "./enterprise-team.ts";
 import { getEnterpriseGovernanceStore, resetEnterpriseGovernanceStoreForTest } from "./enterprise-governance.ts";
 import { createAgenticOsRoutes } from "./routes/agentic-routes.ts";
@@ -69,6 +70,38 @@ describe("Enterprise Runtime Hooks (Deep Upgrades)", () => {
     await setTestPlan(tmpDir, "vip");
     const personalBotPrompt = buildEnterprisePromptSection({ section: "" });
     expect(personalBotPrompt).toBe("");
+
+    // Regression: Personal bots with ordinary English playbooks ("Stock", "Protocol", "Timezone", "Obsidian Vault") MUST NEVER trigger Enterprise runtime
+    for (const pb of ["Stock Research", "API Protocol Guide", "Global Timezone Scheduler", "Obsidian Vault Organizer", "Marginal Notes"]) {
+      expect(isEnterpriseRuntimeBot({ id: "bot-personal-pb", name: "Personal", section: "", playbooks: [pb] })).toBe(false);
+      expect(buildEnterprisePromptSection({ id: "bot-personal-pb", name: "Personal", section: "", playbooks: [pb] })).toBe("");
+    }
+    expect(isEnterpriseRuntimeBot({ id: "bot-ent-pb", name: "EntPB", section: "", playbooks: ["rai2-enterprise-margin-guard"] })).toBe(true);
+
+    // Regression: Personal bots in custom personal folders MUST NEVER receive Enterprise Context Vault or Margin Guard
+    for (const folder of ["Học tập", "Gia đình", "Trợ lý Cá Nhân", "Side Project"]) {
+      expect(isEnterpriseRuntimeBot({ id: "bot-personal", name: "My Helper", section: folder })).toBe(false);
+      expect(buildEnterprisePromptSection({ id: "bot-personal", name: "My Helper", section: folder })).toBe("");
+    }
+
+    // Regression: Enterprise bots identified by zone (1..7) or official agent key MUST be detected even if section is empty
+    expect(isEnterpriseRuntimeBot({ id: "rai-quote", name: "RAI Quote", section: "", zone: 3 })).toBe(true);
+    expect(isEnterpriseRuntimeBot({ id: "custom-sales", name: "Sales Helper", section: "", zone: 3 })).toBe(true);
+    expect(isEnterpriseRuntimeBot({ id: "bot-z3", name: "Z3", section: "Phòng Kinh Doanh & Chốt Hợp Đồng" })).toBe(true);
+    // Regression: ALL HireAgentDialog & NewBotDialog department naming variants are recognized
+    for (const sec of [
+      "Văn Phòng Điều Hành",
+      "Phòng Marketing & Thu Hút",
+      "Phòng Marketing & Thu Hút Lead",
+      "Phòng Kinh Doanh & Bán Hàng",
+      "Phòng Vận Hành & Thi Công",
+      "Phòng Chăm Sóc Khách Hàng",
+      "Phòng Tài Chính & Kế Toán",
+      "Phòng Nhân Sự & Đào Tạo",
+      "Z3",
+    ]) {
+      expect(isEnterpriseRuntimeBot({ id: "bot-ent-alias", name: "AliasBot", section: sec })).toBe(true);
+    }
   });
 
   it("injects Context Vault, TOC Constraint, and Margin Guard into Enterprise bot prompts on VIP", async () => {

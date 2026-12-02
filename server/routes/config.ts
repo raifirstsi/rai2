@@ -43,6 +43,7 @@ import * as vps from "../vps-computer.ts";
 import { refusalBody, userError, userErrorFields } from "../user-errors.ts";
 import type { ServerErrorBody } from "../../shared/server-text.ts";
 import type { Postiz } from "../postiz/service.ts";
+import { isEnterpriseBotRequest, requireEnterpriseVip } from "../rai2-entitlement.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface BusyFlag {
@@ -138,6 +139,11 @@ export function createConfigRoutes(deps: ConfigRouteDeps): RouteHandler {
         return json(res, 403, { ...userError("serverError.cloud.personal"), code: "cloud_personal" });
       }
       if (patch.newBotDefaults) {
+        const defProf = patch.newBotDefaults.profile;
+        const hasEntDefaults =
+          isEnterpriseBotRequest({ section: defProf.section, zone: defProf.zone }) ||
+          (Array.isArray(defProf.managedSections) && defProf.managedSections.some((sec) => isEnterpriseBotRequest({ section: sec })));
+        if (hasEntDefaults && requireEnterpriseVip(res, json)) return;
         if (patch.newBotDefaults.profile.modelSelection) {
           const checked = checkedModelSelection(patch.newBotDefaults.profile.modelSelection);
           if (!checked.ok) return json(res, checked.status, refusalBody(checked));

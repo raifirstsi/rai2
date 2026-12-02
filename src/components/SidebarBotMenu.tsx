@@ -21,6 +21,8 @@ import { useAdvancedMode } from "@/lib/interface-mode";
 import { useMoveToTeam } from "./MoveToTeam";
 import type { MenuState } from "./Sidebar";
 import { departmentNames, moveBotsToSection, useMayMoveBots } from "./bot-sections";
+import { useRai2Mode } from "@/lib/rai2-mode";
+import { isEnterpriseSectionName } from "@/lib/rai2-departments";
 import { openBotSettings } from "./bot-panel/panel-link";
 import { isArchived } from "./SidebarThreadRow";
 
@@ -50,6 +52,7 @@ export function BotContextMenu({
 }) {
   const motion = useHeldMenuMotion(menu);
   const simpleMenu = !useAdvancedMode();
+  const { isEnterprise } = useRai2Mode();
   const moreRef = useRef<HTMLButtonElement>(null);
   const moveRef = useRef<HTMLButtonElement>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
@@ -206,7 +209,9 @@ export function BotContextMenu({
     };
     const copyId = item(<ClipboardCopy size={16} className="text-ink-secondary" />, t("sidebar.copyConversationId"), () => { void copyText(bot.threadId); });
     const current = bot.section?.trim() ?? "";
-    const departments = departmentNames(state);
+    const departments = isEnterprise
+      ? departmentNames(state)
+      : departmentNames(state).filter((name) => !isEnterpriseSectionName(name));
     const moveItems = [
       ...departments.map((name) => item(
         <span className="flex size-4 shrink-0 items-center justify-center">{name === current && <Check size={15} className="text-accent" />}</span>,

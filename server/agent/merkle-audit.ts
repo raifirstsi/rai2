@@ -16,6 +16,7 @@ export interface AuditRecord {
 export class MerkleAuditLedger {
   private chain: AuditRecord[] = [];
   private static readonly GENESIS_HASH = '0'.repeat(64);
+  private static readonly MAX_IN_MEMORY_RECORDS = 5000;
   private readonly storagePath: string | null;
 
   constructor(storagePath: string | null = null) {
@@ -62,6 +63,9 @@ export class MerkleAuditLedger {
     const hash = this.computeHash(baseRecord);
     const completeRecord: AuditRecord = { ...baseRecord, hash };
     this.chain.push(completeRecord);
+    if (this.chain.length > MerkleAuditLedger.MAX_IN_MEMORY_RECORDS) {
+      this.chain = this.chain.slice(-MerkleAuditLedger.MAX_IN_MEMORY_RECORDS);
+    }
 
     if (this.storagePath) {
       try {

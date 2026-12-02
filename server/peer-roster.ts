@@ -1,6 +1,7 @@
 import { botOwner } from "../shared/bot-owner.ts";
 import { sameAudience } from "./bot-visibility.ts"; import type { DefaultBotFields } from "../shared/default-bot.ts";
 import type { BotActivity } from "./store.ts";
+import { isEnterpriseBotRequest } from "./rai2-entitlement.ts";
 
 export interface RosterMember extends Pick<DefaultBotFields, "defaultBot"> {
   id: string;
@@ -10,6 +11,7 @@ export interface RosterMember extends Pick<DefaultBotFields, "defaultBot"> {
   busy?: boolean;
   hidden?: boolean;
   section?: string;
+  zone?: number;
   chiefOfStaff?: boolean;
   managedSections?: string[];
   createdBy?: string;
@@ -92,13 +94,27 @@ export function peerStatusWords(status: PeerStatus): string {
   return PEER_STATUS_WORDS[status];
 }
 
+const isCrossModePersonalToEnterprise = (
+  from: { id?: string; peers?: string[]; section?: string; zone?: number },
+  target: string | { id: string; section?: string; zone?: number },
+): boolean => {
+  if (typeof target === "string" || Array.isArray(from.peers)) return false;
+  return (
+    isEnterpriseBotRequest({ id: target.id, zone: target.zone, section: target.section }) &&
+    !isEnterpriseBotRequest({ id: from.id, zone: from.zone, section: from.section })
+  );
+};
+
 /** Only the sender's list counts: reading the target's would let a bot refuse work from its own Chief. */
 export const peerAllowed = (
-  from: { peers?: string[]; visibility?: unknown },
-  target: string | { id: string; visibility?: unknown },
+  from: { id?: string; peers?: string[]; visibility?: unknown; section?: string; zone?: number },
+  target: string | { id: string; visibility?: unknown; section?: string; zone?: number },
 ): boolean => {
   const targetId = typeof target === "string" ? target : target.id;
   if (Array.isArray(from.peers) && !from.peers.includes(targetId)) return false;
+  // Cross-mode trust boundary: a Personal bot cannot implicitly reach an Enterprise 7-Zone bot
+  // (preventing indirect prompt-injection exfiltration of Enterprise Context Vault) unless explicitly allow-listed in `from.peers`.
+  if (isCrossModePersonalToEnterprise(from, target)) return false;
   // Same audience too: a teammate others can see would carry this bot's words to people who cannot see it.
   return typeof target === "string" || sameAudience(from.visibility, target.visibility);
 };
@@ -117,6 +133,9 @@ export function reachRefusal(from: RosterMember, target: RosterMember, lookedAft
   if (canReach(from, target)) return null;
   if (Array.isArray(from.peers) && !from.peers.includes(target.id)) {
     return `${peerName(target.name)} is not one of the bots ${peerName(from.name)} is set to talk to, so nothing was sent. ${peerAccessHelp(from)}`;
+  }
+  if (!target.hidden && isCrossModePersonalToEnterprise(from, target)) {
+    return `${peerName(target.name)} belongs to an Enterprise 7-Zone department and is isolated from Personal bot ${peerName(from.name)} to protect Enterprise data. An admin can explicitly allow it under Permissions if intended.`;
   }
   if (!target.hidden && !sameAudience(from.visibility, target.visibility)) {
     const name = peerName(target.name);

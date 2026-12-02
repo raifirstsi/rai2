@@ -287,6 +287,34 @@ describe("Sprint 3 Enterprise Infrastructure", () => {
       expect(history[0].turnId).toBe("turn-123");
     });
 
+    it("records $0 for free models and respects actualCostUsd", () => {
+      const free1 = guard.recordSpend({
+        workspaceId: "ws-free",
+        model: "opencode/beam-free",
+        promptTokens: 150_000,
+        outputTokens: 3_000,
+      });
+      expect(free1.costUsd).toBe(0);
+
+      const free2 = guard.recordSpend({
+        workspaceId: "ws-free",
+        model: "opencode/deepseek-v4.1-flash-free",
+        promptTokens: 50_000,
+        outputTokens: 1_000,
+      });
+      expect(free2.costUsd).toBe(0);
+
+      const actual = guard.recordSpend({
+        workspaceId: "ws-free",
+        model: "claude-3-5-sonnet",
+        promptTokens: 100_000,
+        outputTokens: 2_000,
+        actualCostUsd: 0.0425,
+      });
+      expect(actual.costUsd).toBe(0.0425);
+      expect(guard.getWorkspaceBudget("ws-free").currentSpendUsd).toBe(0.0425);
+    });
+
     it("automatically rolls over monthly budget and resets spend on month change", () => {
       // Set past month spend
       const pastDate = new Date("2026-10-15T00:00:00Z");
