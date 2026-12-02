@@ -17,10 +17,10 @@ export function OneClickSuggestions({ suggestions, onSelect, disabled }: OneClic
   return (
     <div
       data-one-click-suggestions
-      className="flex flex-wrap items-center gap-2 mt-2 pt-1 border-t border-[var(--border-subtle,rgba(255,255,255,0.06))]"
+      className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-hairline pt-2"
     >
-      <span className="text-[11px] font-medium text-[var(--text-muted,#888)] mr-1">
-        Goi y tiep theo:
+      <span className="mr-1 text-[11px] font-semibold text-ink-secondary">
+        Gợi ý tiếp theo:
       </span>
       {suggestions.slice(0, 3).map((item) => (
         <button
@@ -28,9 +28,9 @@ export function OneClickSuggestions({ suggestions, onSelect, disabled }: OneClic
           type="button"
           disabled={disabled}
           onClick={() => onSelect(item.prompt)}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-full border border-[var(--border-subtle,rgba(255,255,255,0.1))] bg-[var(--bg-card,rgba(255,255,255,0.03))] hover:bg-[var(--bg-hover,rgba(255,255,255,0.08))] hover:border-[var(--border-hover,rgba(255,255,255,0.2))] transition-colors text-[var(--text-primary,#eee)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-accent/25 bg-raised px-3 py-1 text-[12px] font-medium text-ink transition-all hover:border-accent/60 hover:bg-accent/15 hover:text-accent-text active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {item.icon && <span className="opacity-70 text-[11px]">{item.icon}</span>}
+          {item.icon && <span className="text-[11px] opacity-80">{item.icon}</span>}
           <span>{item.label}</span>
         </button>
       ))}
