@@ -297,4 +297,35 @@ describe("Enterprise Phase 4: Omnichannel (Zalo, Telegram, WhatsApp, Discord), O
     expect(gw.getSessionEpoch("telegram", "-100999888", "101")).toBe(1);
     expect(gw.getSessionEpoch("telegram", "-100999888", "202")).toBe(0);
   });
+
+  it("verifyTelegramWebhookSecret validates per-topic secrets and returns topic bot token", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-omni-tgsec-"));
+    dirs.push(dir);
+    const gw = new EnterpriseOmnichannelGateway(dir);
+    gw.upsertChannel({
+      platform: "telegram",
+      name: "Topic 1",
+      groupId: "-100555",
+      topicId: "1",
+      telegramBotToken: "111:TOKEN_A",
+      webhookSecret: "sec-topic-1",
+      enabled: true,
+    });
+    gw.upsertChannel({
+      platform: "telegram",
+      name: "Topic 2",
+      groupId: "-100555",
+      topicId: "2",
+      telegramBotToken: "222:TOKEN_B",
+      webhookSecret: "sec-topic-2",
+      enabled: true,
+    });
+    const r1 = gw.verifyTelegramWebhookSecret("-100555", "sec-topic-1", "1");
+    expect(r1.ok).toBe(true);
+    expect(r1.telegramBotToken).toBe("111:TOKEN_A");
+    const r2 = gw.verifyTelegramWebhookSecret("-100555", "sec-topic-2", "2");
+    expect(r2.ok).toBe(true);
+    expect(r2.telegramBotToken).toBe("222:TOKEN_B");
+    expect(gw.verifyTelegramWebhookSecret("-100555", "sec-topic-1", "2").ok).toBe(false);
+  });
 });

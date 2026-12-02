@@ -395,7 +395,8 @@ export class EnterpriseTeamOrchestrator {
     }
 
     const allowedTargets = (this.state.delegationLinks ?? {})[input.sourceBotId];
-    if (Array.isArray(allowedTargets) && !allowedTargets.includes(input.targetBotId)) {
+    const isPredefined = this.state.botProfiles?.[input.sourceBotId]?.botMode === "predefined";
+    if ((isPredefined && (!Array.isArray(allowedTargets) || !allowedTargets.includes(input.targetBotId))) || (Array.isArray(allowedTargets) && !allowedTargets.includes(input.targetBotId))) {
       getWorkspaceAuditLedger().append("default", actor, "enterprise.delegation_rejected", {
         reason: "delegation_link_denied",
         sourceBotId: input.sourceBotId,
@@ -447,6 +448,7 @@ export class EnterpriseTeamOrchestrator {
     child.spawnDepth = currentDepth + 1;
     child.maxConcurrentPerBot = cap;
     if (unfinishedDeps.length > 0) {
+      child.status = "blocked";
       child.blockerReason = `waiting_dependencies:${unfinishedDeps.join(",")}`;
     }
     this.state.workItems[child.id] = child;
@@ -520,7 +522,7 @@ export class EnterpriseTeamOrchestrator {
             });
             return {
               dependsOnTaskIds: deps,
-              ...(unfinished.length > 0 ? { blockerReason: "waiting_dependencies:" + unfinished.join(",") } : {}),
+              ...(unfinished.length > 0 ? { status: "blocked" as const, blockerReason: "waiting_dependencies:" + unfinished.join(",") } : {}),
             };
           })()
         : {}),
@@ -704,6 +706,7 @@ export class EnterpriseTeamOrchestrator {
       });
       if (unfinished.length === 0 && item.blockerReason?.startsWith("waiting_dependencies:")) {
         delete item.blockerReason;
+        if (item.status === "blocked") item.status = "pending";
         item.updatedAt = now;
         getWorkspaceAuditLedger().append("default", actor, "enterprise.task_dependencies_unblocked", {
           taskId: item.id,

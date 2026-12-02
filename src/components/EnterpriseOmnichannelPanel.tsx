@@ -15,6 +15,7 @@ interface ChannelCfg {
   allowExternalGuests: boolean;
   topicId?: string;
   replyMode?: "always" | "mention_only";
+  botMentions?: string[];
   pairingMode?: "strict_block" | "admin_approve";
   telegramBotToken?: string;
 }
@@ -297,6 +298,20 @@ export function EnterpriseOmnichannelPanel() {
     }
   };
 
+  const handleEditChannel = (ch: ChannelCfg) => {
+    setPlatform(ch.platform);
+    setChName(ch.name);
+    setGroupId(ch.groupId);
+    setTopicId(ch.topicId || "");
+    setScopeZone(ch.scopeZone);
+    setMaxTier(ch.maxChannelTier);
+    setAllowGuests(ch.allowExternalGuests);
+    setReplyMode(ch.replyMode || "always");
+    setBotMentionsText((ch.botMentions ?? []).join(", ") || "@dewee, @rai2");
+    setPairingMode(ch.pairingMode || "strict_block");
+    setMsg(`Đang sửa cấu hình kênh: ${ch.name}`);
+  };
+
   const channels = Object.values(omni?.channels ?? {});
   const bindings = Object.values(omni?.bindings ?? {});
   const events = omni?.syncEvents ?? [];
@@ -437,10 +452,18 @@ export function EnterpriseOmnichannelPanel() {
                 <div>
                   <div className="font-semibold text-ink">[{ch.platform.toUpperCase()}] {ch.name} (<code>{ch.groupId}</code>{ch.topicId ? ` · Topic ${ch.topicId}` : ""})</div>
                   <div className="text-[11px] text-ink-tertiary">
-                    Zone: <strong>{ch.scopeZone}</strong> · Mức dữ liệu tối đa: <strong>{ch.maxChannelTier}</strong> · Khi có người ngoài nhóm: {ch.allowExternalGuests ? "Khóa Public" : "Chặn tuyệt đối"}
+                    Zone: <strong>{ch.scopeZone}</strong> · Mức dữ liệu: <strong>{ch.maxChannelTier}</strong> · Trả lời: <strong>{ch.replyMode === "mention_only" ? "@mention" : "Mọi tin"}</strong> · Pairing: <strong>{ch.pairingMode === "admin_approve" ? "Admin duyệt" : "Chặn khách"}</strong>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleEditChannel(ch)}
+                    className="rounded-lg border border-hairline/40 px-2.5 py-1 text-[11px] text-ink hover:bg-raised"
+                  >
+                    Sửa
+                  </button>
                   <button
                     type="button"
                     disabled={busy}

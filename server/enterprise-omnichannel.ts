@@ -234,10 +234,8 @@ export class EnterpriseOmnichannelGateway {
     renameSync(tmp, this.filePath);
   }
 
-  public verifyTelegramWebhookSecret(groupId: string, providedSecret: string): { ok: boolean; telegramBotToken?: string } {
-    const ch = Object.values(this.state.channels).find(
-      (c) => c.platform === "telegram" && c.groupId === groupId.trim() && c.enabled,
-    );
+  public verifyTelegramWebhookSecret(groupId: string, providedSecret: string, topicId?: string): { ok: boolean; telegramBotToken?: string } {
+    const ch = this.findChannelConfig("telegram", groupId, topicId);
     if (!ch) return { ok: false };
     const realSecret = unsealSecret(ch.webhookSecret, this.encKey);
     if (!realSecret) {

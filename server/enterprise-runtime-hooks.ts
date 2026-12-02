@@ -589,13 +589,14 @@ export function autoProposeDecisionFromBotReply(
 const WORK_UPDATE_TAG_RE = /\[WORK_UPDATE:\s*taskId="([^"]{3,80})"\s+status="(in_progress|review_needed|blocked|completed)"(?:\s+progress=(\d{1,3}))?(?:\s+note="([^"]{1,500})")?\s*\]/i;
 const ESCALATE_TAG_RE = /\[ESCALATE:\s*title="([^"]{3,180})"\s+summary="([^"]{3,500})"(?:\s+zone="([^"]{1,80})")?\s*\]/i;
 const TEAM_DELEGATE_TAG_RE = /\[TEAM_DELEGATE:\s*parentTaskId="([^"]{3,80})"\s+toBotId="([^"]{1,80})"\s+title="([^"]{3,180})"(?:\s+description="([^"]{1,500})")?(?:\s+zone="([^"]{1,80})")?\s*\]/i;
+const APPROVAL_PROPOSE_TAG_RE = /\[APPROVAL_PROPOSE:\s*kind="(skill_edit|margin_override|pending_message)"\s+title="([^"]{3,180})"\s+detail="([^"]{3,500})"\s*\]/i;
 
 export function autoHandleTeamTagsFromBotReply(
   replyText: string,
   botSection?: string,
   actor = "enterprise-bot",
-): { updatedTaskId?: string; escalationId?: string; delegatedTaskId?: string; delegationRejectedReason?: string } {
-  const out: { updatedTaskId?: string; escalationId?: string; delegatedTaskId?: string; delegationRejectedReason?: string } = {};
+): { updatedTaskId?: string; escalationId?: string; delegatedTaskId?: string; delegationRejectedReason?: string; approvalId?: string } {
+  const out: { updatedTaskId?: string; escalationId?: string; delegatedTaskId?: string; delegationRejectedReason?: string; approvalId?: string } = {};
   const orch = getEnterpriseTeamOrchestrator();
   const state = orch.getState();
 
@@ -674,6 +675,18 @@ export function autoHandleTeamTagsFromBotReply(
     } catch {}
   }
 
+  const apAll = Array.from(replyText.matchAll(new RegExp(APPROVAL_PROPOSE_TAG_RE.source, "gi"))).slice(0, 3);
+  for (const ap of apAll) {
+    const kind = ap[1]?.trim() as "skill_edit" | "margin_override" | "pending_message";
+    const title = ap[2]?.trim();
+    const detail = ap[3]?.trim();
+    if (!kind || !title || !detail) continue;
+    try {
+      const card = orch.createPendingApproval({ kind, title, detail, requestedBy: actor });
+      if (!out.approvalId) out.approvalId = card.id;
+    } catch {}
+  }
+
   return out;
 }
 
@@ -685,6 +698,7 @@ export function stripEnterpriseControlTags(replyText: string): string {
     .replace(new RegExp(WORK_UPDATE_TAG_RE.source, "gi"), "")
     .replace(new RegExp(ESCALATE_TAG_RE.source, "gi"), "")
     .replace(new RegExp(TEAM_DELEGATE_TAG_RE.source, "gi"), "")
+    .replace(new RegExp(APPROVAL_PROPOSE_TAG_RE.source, "gi"), "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }

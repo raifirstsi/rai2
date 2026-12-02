@@ -363,4 +363,12 @@ describe("Enterprise Runtime Hooks (Deep Upgrades)", () => {
     expect(deniedRes.delegatedTaskId).toBeUndefined();
     expect(deniedRes.delegationRejectedReason).toBe("delegation_link_denied");
   });
+
+  it("autoHandleTeamTagsFromBotReply creates pendingApproval on APPROVAL_PROPOSE and strips tag", () => {
+    const reply =
+      'Cần sếp duyệt.\n[APPROVAL_PROPOSE: kind="skill_edit" title="Cập nhật Skill Báo Giá" detail="Thêm chiết khấu tối đa 10%"]';
+    const res = autoHandleTeamTagsFromBotReply(reply, "sales", "bot-sales");
+    expect(res.approvalId).toBeTruthy();
+    expect(stripEnterpriseControlTags(reply)).toBe("Cần sếp duyệt.");
+  });
 });

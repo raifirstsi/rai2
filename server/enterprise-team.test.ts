@@ -282,6 +282,24 @@ describe("Enterprise Phase 3: Team Orchestrator, DAG Engine & Proactive Escalati
     expect(taskB.blockerReason).toContain("waiting_dependencies:");
     orch.updateTaskProgress(taskA.id, { status: "completed", progressPct: 100 }, "bot-a");
     const refreshedB = orch.getState().workItems[taskB.id];
+    expect(taskB.status).toBe("blocked");
     expect(refreshedB?.blockerReason).toBeUndefined();
+    expect(refreshedB?.status).toBe("pending");
+  });
+
+  it("predefined bot enforces fail-closed delegationLinks even when no links are configured", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-team-predef-"));
+    dirs.push(dir);
+    const orch = new EnterpriseTeamOrchestrator(dir);
+    orch.upsertBotProfile({ botId: "bot-strict", botName: "Strict Bot", botMode: "predefined" });
+    const parent = orch.createTask({ title: "Strict Parent", assignedBotId: "bot-strict", zone: "sales" });
+    const denied = orch.delegateWithTaskGate({
+      parentTaskId: parent.id,
+      sourceBotId: "bot-strict",
+      targetBotId: "bot-other",
+      title: "Unauthorized Subtask",
+    });
+    expect(denied.allowed).toBe(false);
+    expect(denied.reason).toBe("delegation_link_denied");
   });
 });

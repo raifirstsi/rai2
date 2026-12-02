@@ -533,8 +533,13 @@ export function EnterpriseTeamPanel() {
               return (
                 <div key={t.id} className={cn("rounded-xl border border-hairline/40 bg-card p-3 text-xs", t.parentTaskId && "ml-6 border-l-2 border-l-accent/60")}>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-ink">{t.parentTaskId ? "â†³ " : ""}{t.title}</span>
-                    <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", badge.cls)}>{badge.label} ({t.progressPct}%)</span>
+                    <span className="font-semibold text-ink">{t.parentTaskId ? "↳ " : ""}{t.title}</span>
+                    <div className="flex items-center gap-1.5">
+                      {t.blockerReason?.startsWith("waiting_dependencies:") && (
+                        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-600">Đang chờ việc trước</span>
+                      )}
+                      <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", badge.cls)}>{badge.label} ({t.progressPct}%)</span>
+                    </div>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-tertiary">
                     <span>Zone: <strong>{t.zone}</strong> · Thực hiện: {t.assignedBotName}{t.leadBotId ? ` · Duyệt: ${t.leadBotId}` : ""}{t.reviewedBy ? ` · Đã duyệt: ${t.reviewedBy}` : ""}{t.blockerReason ? ` · Kẹt: ${t.blockerReason}` : ""}</span>

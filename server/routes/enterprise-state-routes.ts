@@ -135,8 +135,9 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       if (!gw.checkWebhookRateLimit(`tg:${chatId}`, 90)) {
         return json(res, 429, { error: "rate_limit_exceeded" });
       }
+      const topicId = body.message?.message_thread_id !== undefined ? String(body.message.message_thread_id) : undefined;
       const headerSecret = String(req.headers["x-telegram-bot-api-secret-token"] ?? "");
-      const secCheck = gw.verifyTelegramWebhookSecret(chatId, headerSecret);
+      const secCheck = gw.verifyTelegramWebhookSecret(chatId, headerSecret, topicId);
       if (!secCheck.ok) {
         return json(res, 403, { error: "invalid_telegram_webhook_secret" });
       }
@@ -145,7 +146,6 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         return json(res, 200, { ok: true, duplicate: true });
       }
       const msgId = body.message?.message_id !== undefined ? String(body.message.message_id) : undefined;
-      const topicId = body.message?.message_thread_id !== undefined ? String(body.message.message_thread_id) : undefined;
       const isReplyToBot = Boolean(body.message?.reply_to_message?.from?.is_bot);
       const resMsg = gw.processInboundMessage({
         platform: "telegram",
