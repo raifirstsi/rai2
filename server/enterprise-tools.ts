@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isIP } from "node:net";
 import { lookup } from "node:dns/promises";
+import { request as httpsRequest } from "node:https";
 import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts";
 import { checkEnterpriseToolAccess } from "./enterprise-runtime-hooks.ts";
 
@@ -93,6 +94,7 @@ export function isPrivateOrReservedIp(ip: string): boolean {
     if (clean.startsWith("fc") || clean.startsWith("fd")) return true; // ULA fc00::/7
     if (clean.startsWith("fe8") || clean.startsWith("fe9") || clean.startsWith("fea") || clean.startsWith("feb")) return true; // link-local fe80::/10
     if (clean.startsWith("ff")) return true; // multicast
+    if (clean.startsWith("64:ff9b:") || clean.includes(":ffff:")) return true; // NAT64 & IPv4-mapped IPv6
     return false;
   }
   return true;
@@ -101,7 +103,7 @@ export function isPrivateOrReservedIp(ip: string): boolean {
 export async function validateSafeExternalUrl(
   rawUrl: string,
   dnsLookup: (host: string) => Promise<Array<{ address: string }>> = async (host) => lookup(host, { all: true }),
-): Promise<{ ok: boolean; url?: URL; reason?: string }> {
+): Promise<{ ok: boolean; url?: URL; pinnedIp?: string; reason?: string }> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
@@ -122,7 +124,7 @@ export async function validateSafeExternalUrl(
     if (isPrivateOrReservedIp(host)) {
       return { ok: false, reason: "ssrf_blocked_private_ip" };
     }
-    return { ok: true, url: parsed };
+    return { ok: true, url: parsed, pinnedIp: host };
   }
   try {
     const resolved = await dnsLookup(host);
@@ -134,7 +136,7 @@ export async function validateSafeExternalUrl(
         return { ok: false, reason: "ssrf_blocked_private_ip" };
       }
     }
-    return { ok: true, url: parsed };
+    return { ok: true, url: parsed, pinnedIp: resolved[0]!.address };
   } catch {
     return { ok: false, reason: "dns_lookup_failed" };
   }
@@ -228,7 +230,13 @@ export class EnterpriseToolsManager {
       timeoutMs,
       headers: cleanHeaders,
       ...(sealedApiKey ? { sealedApiKey } : {}),
-      authHeaderName: (input.authHeaderName ?? existing?.authHeaderName ?? "Authorization").trim() || "Authorization",
+      authHeaderName: (() => {
+        const rawAuthHdr = (input.authHeaderName ?? existing?.authHeaderName ?? "Authorization").trim() || "Authorization";
+        if (FORBIDDEN_HEADERS.has(rawAuthHdr.toLowerCase())) {
+          throw new Error("forbidden_auth_header_name");
+        }
+        return rawAuthHdr;
+      })(),
       enabled: input.enabled ?? existing?.enabled ?? true,
       createdBy: existing?.createdBy ?? actor,
       createdAt: existing?.createdAt ?? now,
@@ -295,8 +303,76 @@ export class EnterpriseToolsManager {
           ? `Bearer ${apiKey}`
           : apiKey;
     }
-    const fetchFn = deps?.fetchImpl ?? fetch;
     try {
+      if (!deps?.fetchImpl && safeCheck.pinnedIp) {
+        // Production path: DNS-pinned https.request (eliminates DNS-rebinding TOCTOU, disables redirects, caps body at 64KB)
+        const targetUrl = safeCheck.url!;
+        const pinnedIp = safeCheck.pinnedIp;
+        const bodyStr = tool.method !== "GET" && input.payload ? JSON.stringify(input.payload) : undefined;
+        const resPinned = await new Promise<{ ok: boolean; status: number; text: string; error?: string }>((resolve) => {
+          const req = httpsRequest(
+            {
+              hostname: targetUrl.hostname,
+              port: targetUrl.port ? Number(targetUrl.port) : 443,
+              path: `${targetUrl.pathname}${targetUrl.search}`,
+              method: tool.method,
+              headers: {
+                ...headers,
+                ...(bodyStr ? { "Content-Length": String(Buffer.byteLength(bodyStr)) } : {}),
+              },
+              servername: targetUrl.hostname,
+              timeout: tool.timeoutMs,
+              lookup: (_h, _opts, cb) => cb(null, pinnedIp, isIP(pinnedIp) === 6 ? 6 : 4),
+            },
+            (res) => {
+              const status = res.statusCode ?? 500;
+              if (status >= 300 && status < 400) {
+                res.destroy();
+                resolve({ ok: false, status, text: "", error: "redirect_blocked_ssrf" });
+                return;
+              }
+              const cl = Number(res.headers["content-length"] ?? 0);
+              if (Number.isFinite(cl) && cl > 1_048_576) {
+                res.destroy();
+                resolve({ ok: false, status, text: "", error: "response_too_large_max_1mb" });
+                return;
+              }
+              const chunks: Buffer[] = [];
+              let total = 0;
+              res.on("data", (chunk: Buffer) => {
+                total += chunk.length;
+                if (total <= 65_536) chunks.push(chunk);
+                else res.destroy();
+              });
+              res.on("end", () => {
+                resolve({ ok: status >= 200 && status < 300, status, text: Buffer.concat(chunks).toString("utf8") });
+              });
+              res.on("close", () => {
+                resolve({ ok: status >= 200 && status < 300, status, text: Buffer.concat(chunks).toString("utf8") });
+              });
+            },
+          );
+          req.on("timeout", () => {
+            req.destroy();
+            resolve({ ok: false, status: 504, text: "", error: "tool_timeout" });
+          });
+          req.on("error", (err) => {
+            resolve({ ok: false, status: 502, text: "", error: err.message || "tool_fetch_failed" });
+          });
+          if (bodyStr) req.write(bodyStr);
+          req.end();
+        });
+        if (resPinned.error) return { ok: false, status: resPinned.status, error: resPinned.error };
+        let parsed: unknown = resPinned.text.slice(0, 4000);
+        try { parsed = JSON.parse(resPinned.text); } catch {}
+        getWorkspaceAuditLedger().append("default", input.actorIdentifier, "enterprise.custom_tool_invoked", {
+          toolId: tool.id,
+          status: resPinned.status,
+        });
+        return { ok: resPinned.ok, status: resPinned.status, body: parsed };
+      }
+
+      const fetchFn = deps?.fetchImpl ?? fetch;
       const resp = await fetchFn(safeCheck.url!.toString(), {
         method: tool.method,
         headers,

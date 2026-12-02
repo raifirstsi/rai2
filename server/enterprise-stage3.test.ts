@@ -120,4 +120,19 @@ describe("Enterprise Stage 3: Prompt Injection, Anti-SSRF & Custom API Tools", (
     expect(sentHeaders["X-Custom"]).toBe("ok");
     expect(String(out.body).length).toBeLessThanOrEqual(4000);
   });
+
+  it("blocks NAT64 / mapped IPv6 SSRF and forbidden authHeaderName", async () => {
+    expect(isPrivateOrReservedIp("::ffff:7f00:1")).toBe(true);
+    expect(isPrivateOrReservedIp("64:ff9b::127.0.0.1")).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), "rai2-tools-hdr-"));
+    dirs.push(dir);
+    const mgr = new EnterpriseToolsManager(dir);
+    await expect(
+      mgr.upsertTool(
+        { name: "Evil Header", url: "https://crm.example.com/hook", authHeaderName: "Host" },
+        "admin",
+        async () => [{ address: "93.184.216.34" }],
+      ),
+    ).rejects.toThrow("forbidden_auth_header_name");
+  });
 });

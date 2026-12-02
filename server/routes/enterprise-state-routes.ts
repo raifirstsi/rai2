@@ -76,7 +76,13 @@ const webhookIngestReplay = new Set<string>();
 
 function consumeApiRateToken(bucketKey: string, capacity = 120, refillPerSec = 2): boolean {
   const now = Date.now();
-  if (apiRateBuckets.size > 4000) apiRateBuckets.clear();
+  if (apiRateBuckets.size > 4000) {
+    let removed = 0;
+    for (const k of apiRateBuckets.keys()) {
+      apiRateBuckets.delete(k);
+      if (++removed >= 500) break;
+    }
+  }
   const cur = apiRateBuckets.get(bucketKey) ?? { tokens: capacity, lastRefill: now };
   const elapsedSec = Math.max(0, (now - cur.lastRefill) / 1000);
   const tokens = Math.min(capacity, cur.tokens + elapsedSec * refillPerSec);
@@ -96,7 +102,10 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       if (Number.isFinite(contentLen) && contentLen > 1_048_576) {
         return json(res, 413, { error: "payload_too_large_max_1mb" });
       }
-      const clientIp = String(reqHeaders["x-forwarded-for"] ?? req?.socket?.remoteAddress ?? "unknown").split(",")[0]!.trim();
+      const remoteAddr = String(req?.socket?.remoteAddress ?? "unknown").trim();
+      const isTrustedLocalProxy = remoteAddr === "127.0.0.1" || remoteAddr === "::1" || remoteAddr === "::ffff:127.0.0.1";
+      const xffParts = String(reqHeaders["x-forwarded-for"] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      const clientIp = isTrustedLocalProxy && xffParts.length > 0 ? xffParts[xffParts.length - 1]! : remoteAddr;
       const userKey = auth?.kind === "session" ? auth.session.email : clientIp;
       if (!consumeApiRateToken(`ip:${clientIp}`) || !consumeApiRateToken(`usr:${userKey}`)) {
         return json(res, 429, { error: "rate_limit_exceeded" });

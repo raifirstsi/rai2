@@ -5,7 +5,8 @@ import { getBusinessPulseEngine } from "./business-pulse.ts";
 import { getEnterpriseGovernanceStore, resolveSensitivityModelRoute, type DataClassificationTier } from "./enterprise-governance.ts";
 import { getEnterpriseBrainStore, matchesZone } from "./enterprise-brain.ts";
 import { getEnterpriseTeamOrchestrator, type WorkItemStatus } from "./enterprise-team.ts";
-import { scanAndRedactText, type DlpScanResult } from "./enterprise-dlp.ts";
+import { scanAndRedactText, scanPromptInjection, type DlpScanResult } from "./enterprise-dlp.ts";
+import { recordExecutionTrace } from "./enterprise-governance.ts";
 
 export interface EnterpriseBotLike {
   id?: string;
@@ -701,4 +702,39 @@ export function stripEnterpriseControlTags(replyText: string): string {
     .replace(new RegExp(APPROVAL_PROPOSE_TAG_RE.source, "gi"), "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+export function screenEnterpriseInboundPrompt(
+  text: string,
+  opts?: { actor?: string; botId?: string; isExternalGuest?: boolean; mode?: "log" | "warn" | "block" },
+): { allowed: boolean; sanitizedText: string; blockedReason?: string } {
+  const inj = scanPromptInjection(text, {
+    mode: opts?.mode ?? (opts?.isExternalGuest ? "block" : "warn"),
+    isExternalGuest: opts?.isExternalGuest,
+    auditActor: opts?.actor || "user",
+  });
+  if (inj.blocked) {
+    recordExecutionTrace({
+      sessionId: "direct-chat",
+      userId: opts?.actor || "user",
+      botId: opts?.botId || "enterprise-bot",
+      modelProvider: "guardrail",
+      reasoningEffort: "low",
+      stages: ["Prompt/Policy"],
+      tokenCount: 0,
+      durationMs: 1,
+      toolsInvoked: [],
+      blockedReason: "prompt_injection_blocked",
+    });
+    return { allowed: false, sanitizedText: "", blockedReason: "prompt_injection_blocked" };
+  }
+  const gov = getEnterpriseGovernanceStore().getState();
+  const dlp = scanAndRedactText(inj.sanitizedText, {
+    dlpEnabled: gov.constitution.dlpEnabled,
+    censorshipEnabled: gov.constitution.censorshipEnabled,
+    forbiddenTopics: gov.constitution.forbiddenTopics,
+    blockOnForbiddenTopic: false,
+    auditActor: opts?.actor || "user",
+  });
+  return { allowed: true, sanitizedText: dlp.sanitizedText };
 }

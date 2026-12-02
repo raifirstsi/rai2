@@ -103,6 +103,9 @@ export function EnterpriseCeoConsolePanel() {
   const [toolName, setToolName] = useState("");
   const [toolUrl, setToolUrl] = useState("");
   const [toolKey, setToolKey] = useState("");
+  const [policyBotId, setPolicyBotId] = useState("bot-cskh");
+  const [policyEffort, setPolicyEffort] = useState<"low" | "medium" | "high">("medium");
+  const [policyFallbacks, setPolicyFallbacks] = useState("ollama-local");
 
   const loadConsole = useCallback(async () => {
     try {
@@ -226,6 +229,33 @@ export function EnterpriseCeoConsolePanel() {
       setErr("Tệp JSON không đúng định dạng .rai2enc.json.");
     } finally {
       e.target.value = "";
+      setBusy(false);
+    }
+  };
+
+  const handleSaveBotPolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!policyBotId.trim()) return;
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const resp = await fetch("/api/enterprise/governance/bot-policy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          botId: policyBotId.trim(),
+          reasoningEffort: policyEffort,
+          fallbackEngineIds: policyFallbacks.split(",").map((s) => s.trim()).filter(Boolean),
+        }),
+      });
+      const data = (await resp.json()) as { error?: string };
+      if (!resp.ok) {
+        setErr(data.error || "Không thể lưu cấu hình Reasoning Effort / Failover.");
+        return;
+      }
+      setMsg(`Đã lưu cấu hình Bot ${policyBotId} (Effort: ${policyEffort}).`);
+    } finally {
       setBusy(false);
     }
   };
@@ -482,6 +512,20 @@ export function EnterpriseCeoConsolePanel() {
               ))}
             </div>
           )}
+
+          <div className="rounded-xl border border-hairline/40 bg-card p-3 text-xs space-y-2">
+            <div className="font-medium text-ink">Cấu hình Reasoning Effort & Auto Failover theo Bot</div>
+            <form onSubmit={(e) => void handleSaveBotPolicy(e)} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+              <input value={policyBotId} onChange={(e) => setPolicyBotId(e.target.value)} placeholder="ID Bot (VD: bot-cskh)" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+              <select value={policyEffort} onChange={(e) => setPolicyEffort(e.target.value as "low" | "medium" | "high")} className="rounded-lg border border-hairline/40 bg-inset px-2 py-1.5 text-ink">
+                <option value="low">Effort: Thấp (Nhanh/Rẻ)</option>
+                <option value="medium">Effort: Trung bình</option>
+                <option value="high">Effort: Cao (Chuyên sâu)</option>
+              </select>
+              <input value={policyFallbacks} onChange={(e) => setPolicyFallbacks(e.target.value)} placeholder="Fallback Engines (cách dấu phẩy)" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+              <button type="submit" disabled={busy || !policyBotId.trim()} className="rounded-lg bg-raised px-3 py-1.5 font-medium text-ink hover:bg-control">Lưu chính sách Bot</button>
+            </form>
+          </div>
 
           <div className="rounded-xl border border-hairline/40 bg-card p-3 text-xs space-y-2">
             <div className="font-medium text-ink">Kết nối Phần mềm Ngoài (Custom API Tool · DEK + Anti-SSRF)</div>
