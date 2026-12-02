@@ -9,7 +9,8 @@ services:
     ports:
       - "${RAI2_PORT:-4190}:4190"
     env_file:
-      - ./.env
+      - path: ./.env
+        required: false
     environment:
       - OPENMAUSBOT_DATA_DIR=/var/lib/rai2
       - RAI2_CUSTOM_ONPREM=1

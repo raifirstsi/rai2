@@ -146,4 +146,22 @@ describe("Enterprise Stage 5: 3-Tier SQLite FTS5 Memory & Safe Document Upload",
     expect(idx.deleteSemanticDoc(res.docId, "admin")).toBe(true);
     expect(idx.listUploadedDocuments("sales")).toHaveLength(0);
   });
+
+  it("toggles preloadMode between preload and on_demand on semantic docs", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-mem-"));
+    dirs.push(dir);
+    const idx = new EnterpriseMemoryIndex(dir);
+    idx.upsertSemanticDoc({
+      docId: "sop-1",
+      kind: "knowledge",
+      title: "SOP Giao hàng",
+      content: "Quy trình giao hàng chuẩn",
+      zone: "sales",
+      dataTier: "internal",
+      preloadMode: "on_demand",
+    });
+    expect(idx.setSemanticPreloadMode("sop-1", "preload")).toBe(true);
+    const hits = idx.searchRelevantMemory("anything", "sales", "internal", 5);
+    expect(hits.some((h) => h.docId === "sop-1" && h.preloadMode === "preload")).toBe(true);
+  });
 });

@@ -258,6 +258,7 @@ export class EnterpriseBrainStore {
       scopeZone?: string;
       sourceRef?: string;
       autoApprove?: boolean;
+      preloadMode?: "preload" | "on_demand";
     },
     actor = "employee",
   ): OrgKnowledgeEntry {
@@ -291,6 +292,7 @@ export class EnterpriseBrainStore {
       ...(status === "approved" ? { approvedBy: actor } : {}),
       ...(input.sourceRef ? { sourceRef: input.sourceRef.slice(0, 200) } : {}),
       usageCount: 0,
+      preloadMode: input.preloadMode === "preload" ? "preload" : "on_demand",
       createdAt: now,
       updatedAt: now,
     };
@@ -303,6 +305,15 @@ export class EnterpriseBrainStore {
       title: entry.title,
       status: entry.status,
     });
+    return structuredClone(entry);
+  }
+
+  public setKnowledgePreloadMode(id: string, preloadMode: "preload" | "on_demand"): OrgKnowledgeEntry | null {
+    const entry = this.state.knowledge[id];
+    if (!entry) return null;
+    entry.preloadMode = preloadMode === "preload" ? "preload" : "on_demand";
+    entry.updatedAt = Date.now();
+    this.saveToDisk();
     return structuredClone(entry);
   }
 

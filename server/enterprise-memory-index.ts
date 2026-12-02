@@ -519,6 +519,12 @@ export class EnterpriseMemoryIndex {
       }));
   }
 
+  public setSemanticPreloadMode(docId: string, preloadMode: MemoryPreloadMode): boolean {
+    const mode: MemoryPreloadMode = preloadMode === "preload" ? "preload" : "on_demand";
+    const res = this.db.prepare("UPDATE semantic_docs SET preload_mode = ? WHERE doc_id = ?").run(mode, docId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
   public deleteSemanticDoc(docId: string, actor = "admin"): boolean {
     const res = this.db.prepare("DELETE FROM semantic_docs WHERE doc_id = ?").run(docId);
     this.db.prepare("DELETE FROM semantic_fts WHERE doc_id = ?").run(docId);

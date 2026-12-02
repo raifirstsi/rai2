@@ -997,7 +997,7 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
     if (method === "POST" && path === "/api/enterprise/knowledge/propose") {
       if (!auth) return json(res, 401, { error: "unauthorized" });
       if (requireEnterpriseVip(res, json)) return;
-      const body = (await readBody(req)) as { kind?: KnowledgeKind; title?: string; content?: string; scopeZone?: string; autoApprove?: boolean };
+      const body = (await readBody(req)) as { kind?: KnowledgeKind; title?: string; content?: string; scopeZone?: string; autoApprove?: boolean; preloadMode?: "preload" | "on_demand" };
       if (!body.title?.trim() || !body.content?.trim()) {
         return json(res, 400, { error: "title and content are required" });
       }
@@ -1017,6 +1017,19 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       );
       const brain = getEnterpriseBrainStore().getScopedState({ isAdmin, employeeZone: emp?.zone, employeeEmail: actor.toLowerCase() });
       return json(res, 200, { success: true, entry, brain });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/knowledge/preload") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { id?: string; preloadMode?: "preload" | "on_demand" };
+      if (!body.id || (body.preloadMode !== "preload" && body.preloadMode !== "on_demand")) {
+        return json(res, 400, { error: "valid id and preloadMode are required" });
+      }
+      const updated = getEnterpriseBrainStore().setKnowledgePreloadMode(body.id, body.preloadMode);
+      if (!updated) return json(res, 404, { error: "knowledge entry not found" });
+      try { getEnterpriseMemoryIndex().setSemanticPreloadMode(body.id, body.preloadMode); } catch {}
+      return json(res, 200, { success: true, entry: updated, brain: getEnterpriseBrainStore().getState() });
     }
 
     if (method === "POST" && path === "/api/enterprise/knowledge/review") {

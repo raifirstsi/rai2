@@ -15,6 +15,7 @@ interface OrgDecision {
   proposedBy: string;
   approvedBy?: string;
   deprecatedBy?: string;
+  preloadMode?: "preload" | "on_demand";
 }
 
 interface OrgKnowledge {
@@ -28,6 +29,7 @@ interface OrgKnowledge {
   approvedBy?: string;
   deprecatedBy?: string;
   usageCount?: number;
+  preloadMode?: "preload" | "on_demand";
 }
 
 interface HandoverPkg {
@@ -83,6 +85,7 @@ export function EnterpriseBrainPanel() {
   const [knowTitle, setKnowTitle] = useState("");
   const [knowContent, setKnowContent] = useState("");
   const [knowZone, setKnowZone] = useState("all");
+  const [knowPreload, setKnowPreload] = useState<"preload" | "on_demand">("on_demand");
 
   // Onboarding brief
   const [briefZone, setBriefZone] = useState("all");
@@ -184,6 +187,29 @@ export function EnterpriseBrainPanel() {
       setKnowTitle("");
       setKnowContent("");
       setMsg("Đã đề xuất tri thức mới vào Knowledge Flywheel.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleKnowledgePreload = async (id: string, nextMode: "preload" | "on_demand") => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const resp = await fetch("/api/enterprise/knowledge/preload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, preloadMode: nextMode }),
+      });
+      const data = (await resp.json()) as { success?: boolean; brain?: BrainState; error?: string };
+      if (!resp.ok || !data.success) {
+        setErr(data.error || "Lỗi đổi chế độ Preload/On-demand.");
+        return;
+      }
+      if (data.brain) setBrain(data.brain);
+      setMsg(`Đã chuyển chế độ nạp sang ${nextMode === "preload" ? "Preload (Nạp sẵn)" : "On-demand (Tiết kiệm token)"}.`);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Lỗi đổi chế độ Preload/On-demand");
     } finally {
       setBusy(false);
     }
@@ -453,6 +479,10 @@ export function EnterpriseBrainPanel() {
               </select>
               <input value={knowTitle} onChange={(e) => setKnowTitle(e.target.value)} required placeholder="Tên quy trình / bài học..." className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
               <input value={knowZone} onChange={(e) => setKnowZone(e.target.value)} placeholder="Phạm vi (all hoặc Zone)" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+              <select value={knowPreload} onChange={(e) => setKnowPreload(e.target.value as "preload" | "on_demand")} className="rounded-lg border border-hairline/40 bg-inset px-2 py-1.5 text-ink">
+                <option value="on_demand">On-demand (Tiết kiệm token)</option>
+                <option value="preload">Preload (Luôn nạp sẵn)</option>
+              </select>
             </div>
             <textarea value={knowContent} onChange={(e) => setKnowContent(e.target.value)} required rows={2} placeholder="Các bước thực hiện, lưu ý thực chiến..." className="w-full rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
             <button type="submit" disabled={busy} className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 font-medium text-white hover:brightness-110 disabled:opacity-50">
@@ -470,7 +500,15 @@ export function EnterpriseBrainPanel() {
                 <p className="mt-1 whitespace-pre-wrap text-ink-secondary">{k.content}</p>
                 <div className="mt-2 flex items-center justify-between text-[11px] text-ink-tertiary">
                   <span>Phạm vi: <strong>{k.scopeZone}</strong> · Tác giả: {k.authorEmail} · Đã dùng: <strong>{k.usageCount ?? 0}</strong> lần{k.deprecatedBy ? ` · Ngừng bởi: ${k.deprecatedBy}` : ""}</span>
-                  <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleToggleKnowledgePreload(k.id, k.preloadMode === "preload" ? "on_demand" : "preload")}
+                      className="rounded-md border border-hairline/40 bg-inset px-2 py-0.5 text-ink-secondary hover:text-ink"
+                    >
+                      {k.preloadMode === "preload" ? "Preload · Đổi On-demand" : "On-demand · Đổi Preload"}
+                    </button>
                     {k.status !== "approved" && (
                       <button type="button" disabled={busy} onClick={() => void handleReviewKnowledge(k.id, "approved")} className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-600 hover:bg-emerald-500/25">
                         <CheckCircle2 size={12} /> Duyệt phát hành

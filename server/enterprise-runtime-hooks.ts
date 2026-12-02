@@ -381,6 +381,16 @@ export function autoRecordBusinessPulseFromBotReply(
   if (!claimMessageOnce(processedPulseMsgIds, messageId)) {
     return { recorded: false };
   }
+  if (text && text.trim().length >= 20) {
+    try {
+      getEnterpriseMemoryIndex().recordEpisodicMemory({
+        zone: workspaceId || "general",
+        botId: actor || "bot",
+        summary: text.replace(/\s+/g, " ").trim().slice(0, 260),
+        ttlDays: 14,
+      });
+    } catch { /* non-fatal */ }
+  }
   let orderId = "";
   let revenueVnd = 0;
   let costVnd = 0;

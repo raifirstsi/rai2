@@ -1,3 +1,4 @@
+import { getEnterpriseMemoryIndex } from "./enterprise-memory-index.js";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts";
@@ -1199,6 +1200,7 @@ export class EnterpriseTeamOrchestrator {
     openEscalations: number;
     digestMarkdown: string;
   } {
+    try { getEnterpriseMemoryIndex().pruneExpiredEpisodicMemories(); } catch { /* ignore episodic prune failure */ }
     const now = Date.now();
     let overdueCount = 0;
     let blockedCount = 0;

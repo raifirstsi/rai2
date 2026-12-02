@@ -66,6 +66,8 @@ interface ReminderRule {
   workStartHour?: number;
   workEndHour?: number;
   ownerEmail?: string;
+  lastTriggeredAt?: string | null;
+  nextRunAt?: string | null;
 }
 
 interface TeamState {
@@ -123,6 +125,7 @@ export function EnterpriseTeamPanel() {
     { title: "Cổng phê duyệt của Trưởng phòng / CEO", kind: "human_approval" },
   ]);
   const [digestMd, setDigestMd] = useState("");
+  const [inspectedRunId, setInspectedRunId] = useState<string | null>(null);
 
   const loadTeam = useCallback(async () => {
     try {
@@ -682,6 +685,22 @@ export function EnterpriseTeamPanel() {
               ))}
             </div>
           )}
+          {inspectedRunId && team?.dagRuns?.[inspectedRunId] && (
+            <div className="rounded-xl border border-accent/40 bg-card p-3 text-xs space-y-1.5">
+              <div className="flex items-center justify-between font-semibold text-ink">
+                <span>Run Inspector · {team.dagRuns[inspectedRunId].workflowName} ({inspectedRunId})</span>
+                <button type="button" onClick={() => setInspectedRunId(null)} className="text-ink-tertiary hover:text-ink">Đóng</button>
+              </div>
+              <div className="text-ink-secondary">Trạng thái: <strong>{team.dagRuns[inspectedRunId].status}</strong> · Bước hiện tại: <code>{team.dagRuns[inspectedRunId].currentStepId ?? "done"}</code> · Chi phí: ${team.dagRuns[inspectedRunId].spentUsd.toFixed(4)}</div>
+              <div className="grid gap-1 pt-1 sm:grid-cols-2">
+                {Object.entries(team.dagRuns[inspectedRunId].stepCheckpoints ?? {}).map(([stepId, cp]) => (
+                  <div key={stepId} className="rounded-lg border border-hairline/30 bg-inset px-2 py-1 text-[11px]">
+                    <code>{stepId}</code> → <strong>{cp.status}</strong>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -736,7 +755,7 @@ export function EnterpriseTeamPanel() {
           <div className="space-y-1.5">
             {reminders.map((r) => (
               <div key={r.id} className="rounded-lg border border-hairline/40 bg-card px-3 py-2 text-xs text-ink-secondary">
-                <strong className="text-ink">{r.title}</strong> · Lịch: <code>{r.schedule}</code> · Zone: {r.targetZone} · Giờ làm việc: {r.workStartHour ?? 8}:00–{r.workEndHour ?? 20}:00 ({r.ianaTimezone ?? "Asia/Ho_Chi_Minh"})
+                <strong className="text-ink">{r.title}</strong> · Phụ trách: <strong>{r.ownerEmail ?? r.targetZone}</strong> · Lịch: <code>{r.schedule}</code> · Giờ làm việc: {r.workStartHour ?? 8}:00–{r.workEndHour ?? 20}:00 ({r.ianaTimezone ?? "Asia/Ho_Chi_Minh"}) · Last run: {r.lastTriggeredAt ? new Date(r.lastTriggeredAt).toLocaleString("vi-VN") : "Chưa chạy"} · Next run: {r.nextRunAt ? new Date(r.nextRunAt).toLocaleString("vi-VN") : "Theo chu kỳ"}
               </div>
             ))}
           </div>
