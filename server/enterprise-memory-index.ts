@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -102,6 +102,11 @@ function extractTextFromDocxBuffer(buf: Buffer): string {
     return xml
       .replace(/<w:p[^>]*>/g, "\n")
       .replace(/<[^>]+>/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
       .replace(/\s+\n/g, "\n")
       .replace(/[ \t]{2,}/g, " ")
       .trim()
@@ -113,10 +118,13 @@ function extractTextFromDocxBuffer(buf: Buffer): string {
 
 export class EnterpriseMemoryIndex {
   private readonly db: DatabaseSync;
-  private backfilled = false;
+  private lastSyncedBrainAt = 0;
 
   constructor(dataDir?: string) {
     const dir = resolveDataDir(dataDir);
+    if (dataDir !== ":memory:") {
+      mkdirSync(dir, { recursive: true });
+    }
     const dbPath = dataDir === ":memory:" ? ":memory:" : join(dir, "enterprise-memory.sqlite");
     this.db = new DatabaseSync(dbPath);
     this.initSchema();
@@ -272,7 +280,7 @@ export class EnterpriseMemoryIndex {
   }
 
   public backfillFromBrain(brainState: EnterpriseBrainState): number {
-    if (this.backfilled) return 0;
+    if (brainState.updatedAt <= this.lastSyncedBrainAt) return 0;
     let count = 0;
     for (const d of Object.values(brainState.decisions)) {
       if (d.status !== "approved") continue;
@@ -300,7 +308,7 @@ export class EnterpriseMemoryIndex {
       });
       count += 1;
     }
-    this.backfilled = true;
+    this.lastSyncedBrainAt = brainState.updatedAt || Date.now();
     return count;
   }
 

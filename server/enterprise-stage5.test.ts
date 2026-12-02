@@ -89,4 +89,32 @@ describe("Enterprise Stage 5: 3-Tier SQLite FTS5 Memory & Safe Document Upload",
     const hits = idx.searchRelevantMemory("phan hoi", "cskh", "internal", 5);
     expect(hits.some((h) => h.docId === mdRes.docId)).toBe(true);
   });
+
+  it("incrementally syncs newly approved brain decisions and creates nested dataDir safely", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-mem-inc-"));
+    dirs.push(dir);
+    const nested = join(dir, "sub", "tenant");
+    const idx = new EnterpriseMemoryIndex(nested);
+    const brain: EnterpriseBrainState = {
+      decisions: {},
+      knowledge: {},
+      handovers: {},
+      updatedAt: 100,
+    };
+    expect(idx.backfillFromBrain(brain)).toBe(0);
+    brain.decisions.dNew = {
+      id: "dNew",
+      title: "Quyết định Mới Cập Nhật",
+      summary: "Áp dụng quy trình kiểm toán mới.",
+      scopeZone: "all",
+      status: "approved",
+      effectiveFrom: "2026-12-02",
+      proposedBy: "ceo",
+      createdAt: 200,
+    };
+    brain.updatedAt = 200;
+    expect(idx.backfillFromBrain(brain)).toBe(1);
+    const hits = idx.searchRelevantMemory("kiem toan", "sales", "internal", 5);
+    expect(hits.some((h) => h.docId === "dec:dNew")).toBe(true);
+  });
 });

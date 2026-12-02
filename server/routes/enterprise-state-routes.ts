@@ -1778,8 +1778,13 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       if (requireEnterpriseVip(res, json)) return;
       if (rejectOffboardedSession()) return;
       const q = url.searchParams.get("q") || "";
-      const zone = url.searchParams.get("zone") || "all";
-      const tier = (url.searchParams.get("tier") as DataClassificationTier) || "internal";
+      const isAdmin = Boolean(auth.scopes.includes("admin"));
+      const email = (auth.kind === "session" ? auth.session.email : undefined)?.toLowerCase();
+      const emp = email ? getEnterpriseGovernanceStore().getState().employees[email] : undefined;
+      const zone = isAdmin ? (url.searchParams.get("zone") || "all") : (emp?.zone || "all");
+      const tier: DataClassificationTier = isAdmin
+        ? ((url.searchParams.get("tier") as DataClassificationTier) || "internal")
+        : (emp?.maxDataTier || "internal");
       const idx = getEnterpriseMemoryIndex();
       idx.backfillFromBrain(getEnterpriseBrainStore().getState());
       const hits = idx.searchRelevantMemory(q, zone, tier, 10);

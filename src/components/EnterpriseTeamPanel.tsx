@@ -118,9 +118,9 @@ export function EnterpriseTeamPanel() {
   const [remTz, setRemTz] = useState("Asia/Ho_Chi_Minh");
   const [remStartHour, setRemStartHour] = useState(8);
   const [remEndHour, setRemEndHour] = useState(20);
-  const [dagBuilderSteps, setDagBuilderSteps] = useState<Array<{ title: string; kind: "ai_task" | "human_approval" }>>([
-    { title: "AI Tổng hợp & Soạn thảo", kind: "ai_task" },
-    { title: "Sếp duyệt trước khi xuất", kind: "human_approval" },
+  const [dagBuilderSteps, setDagBuilderSteps] = useState<Array<{ title: string; kind: "agent_task" | "human_approval" }>>([
+    { title: "AI Tổng hợp & Soạn thảo", kind: "agent_task" },
+    { title: "Cổng phê duyệt của Trưởng phòng / CEO", kind: "human_approval" },
   ]);
   const [digestMd, setDigestMd] = useState("");
 
@@ -240,11 +240,7 @@ export function EnterpriseTeamPanel() {
         body: JSON.stringify({
           name: dagName,
           scopeZone: dagZone,
-          steps: [
-            { id: "step-1", title: "AI Thành viên thu thập & xử lý dữ liệu", kind: "agent_task" },
-            { id: "step-2", title: "Cổng phê duyệt của Trưởng phòng / CEO", kind: "human_approval" },
-            { id: "step-3", title: "Phát hành kết quả & cập nhật Kho Tri thức", kind: "notify" },
-          ],
+          steps: dagBuilderSteps.map((s, idx) => ({ id: `step-${idx + 1}`, title: s.title, kind: s.kind })),
           publish: true,
         }),
       });
@@ -640,7 +636,10 @@ export function EnterpriseTeamPanel() {
               ))}
             </div>
             <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={() => setDagBuilderSteps((p) => [...p, { title: `Bước AI #${p.length + 1}`, kind: "ai_task" }])} className="rounded-lg bg-sky-500/15 px-2.5 py-1 text-sky-600">+ Thêm bước AI</button>
+              <button type="button" onClick={() => setDagBuilderSteps((p) => [...p, { title: `Bước AI #${p.length + 1}`, kind: "agent_task" }])} className="rounded-lg bg-sky-500/15 px-2.5 py-1 text-sky-600">+ Thêm bước AI</button>
+              {dagBuilderSteps.length > 1 && (
+                <button type="button" onClick={() => setDagBuilderSteps((p) => p.slice(0, -1))} className="rounded-lg bg-raised px-2.5 py-1 text-ink-secondary hover:text-danger">− Bỏ bước cuối</button>
+              )}
               <button type="button" onClick={() => setDagBuilderSteps((p) => [...p, { title: "Chờ sếp duyệt", kind: "human_approval" }])} className="rounded-lg bg-amber-500/15 px-2.5 py-1 text-amber-600">+ Thêm bước Chờ sếp duyệt</button>
             </div>
           </div>
