@@ -213,7 +213,7 @@ export function FiveLeversModal({
           {/* Preset Buttons */}
           <div>
             <div className="text-[12px] font-semibold text-ink-secondary mb-2">
-              Kịch bản mô phỏng AI mẫu:
+              Kịch bản tăng trưởng đề xuất:
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
               {Object.entries(LEVER_PRESETS).map(([key, preset]) => {

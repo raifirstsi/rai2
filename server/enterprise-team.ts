@@ -78,6 +78,17 @@ export interface DagStepCheckpoint {
   completedAt?: number;
 }
 
+export type DagAgentStepRunner = (input: {
+  botId: string;
+  workflowId: string;
+  workflowName: string;
+  stepId: string;
+  stepTitle: string;
+  zone: string;
+  previousOutputs: Array<{ stepId: string; output: string }>;
+  actor: string;
+}) => Promise<{ output: string; costUsd?: number } | null>;
+
 export interface DagRunInstance {
   id: string;
   workflowId: string;
@@ -883,6 +894,217 @@ export class EnterpriseTeamOrchestrator {
       status: pkg.status,
     });
     return structuredClone(pkg);
+  }
+
+  public async startDagRunAsync(
+    workflowId: string,
+    actor = "user",
+    runner?: DagAgentStepRunner,
+  ): Promise<DagRunInstance> {
+    if (!runner) return this.startDagRun(workflowId, actor);
+    const wf = this.state.workflows[workflowId];
+    if (!wf) throw new Error("DAG workflow not found");
+    const firstStep = wf.steps[0];
+    if (!firstStep) throw new Error("DAG workflow has no steps");
+    const now = Date.now();
+    const run: DagRunInstance = {
+      id: makeId("run"),
+      workflowId: wf.id,
+      workflowName: wf.name,
+      scopeZone: wf.scopeZone,
+      status: "running",
+      currentStepId: firstStep.id,
+      hopCount: 0,
+      spentUsd: 0,
+      stepCheckpoints: {},
+      startedBy: actor,
+      startedAt: now,
+      updatedAt: now,
+    };
+    this.state.dagRuns[run.id] = run;
+    this.saveToDisk();
+    return this.advanceDagRunAsync(run.id, "continue", actor, "Bắt đầu chạy DAG", runner);
+  }
+
+  public async advanceDagRunAsync(
+    runId: string,
+    action: "continue" | "approve" | "reject",
+    actor = "system",
+    notes?: string,
+    runner?: DagAgentStepRunner,
+  ): Promise<DagRunInstance> {
+    if (!runner) return this.advanceDagRun(runId, action, actor, notes);
+    const run = this.state.dagRuns[runId];
+    if (!run) throw new Error("DAG run not found");
+    const wf = this.state.workflows[run.workflowId];
+    if (!wf) throw new Error("Workflow definition missing");
+    if (run.status === "completed" || run.status === "failed" || run.status === "budget_exceeded") {
+      return structuredClone(run);
+    }
+    while (run.currentStepId) {
+      const now = Date.now();
+      const step = wf.steps.find((st) => st.id === run.currentStepId);
+      if (!step) {
+        run.status = "completed";
+        run.currentStepId = null;
+        break;
+      }
+      if (run.hopCount >= wf.maxHops) {
+        run.status = "failed";
+        this.createEscalation(
+          {
+            kind: "loop_guard",
+            title: `DAG Loop Guard: ${wf.name}`,
+            summaryLines: [
+              `Quy trình vượt ngưỡng ${wf.maxHops} bước (Hop limit).`,
+              `Bước hiện tại: ${step.title}`,
+              "Hệ thống tự động dừng để chống tiêu hao token.",
+            ],
+            zone: wf.scopeZone,
+            relatedRunId: run.id,
+          },
+          actor,
+        );
+        break;
+      }
+      if (run.spentUsd >= wf.budgetCapUsd) {
+        run.status = "budget_exceeded";
+        break;
+      }
+      const existingCp = run.stepCheckpoints[step.id];
+      if (existingCp?.status === "completed") {
+        run.hopCount += 1;
+        run.currentStepId = step.nextOnPass ?? this.findNextSequentialStepId(wf.steps, step.id);
+        continue;
+      }
+      if (step.kind === "condition" && (action === "reject" || (notes && /^fail\b/i.test(notes.trim())))) {
+        run.hopCount += 1;
+        run.stepCheckpoints[step.id] = { status: "completed", output: scrubTeamText(notes || "Condition failed", actor).slice(0, 500), actor, completedAt: now };
+        if (step.nextOnFail) {
+          run.currentStepId = step.nextOnFail;
+          action = "continue";
+          continue;
+        }
+        run.status = "failed";
+        run.currentStepId = null;
+        break;
+      }
+      if (step.kind === "human_approval") {
+        if (action === "continue" && existingCp?.status !== "waiting_approval") {
+          run.stepCheckpoints[step.id] = { status: "waiting_approval", actor };
+          run.status = "waiting_approval";
+          this.createEscalation(
+            {
+              kind: "approval_needed",
+              title: `DAG Chờ duyệt: ${step.title}`,
+              summaryLines: [
+                `Quy trình: ${wf.name} (${wf.scopeZone})`,
+                "Đang dừng tại cổng phê duyệt của con người.",
+                "Bấm [Duyệt] để chạy tiếp các bước còn lại.",
+              ],
+              zone: step.zone || wf.scopeZone,
+              relatedRunId: run.id,
+            },
+            actor,
+          );
+          break;
+        }
+        if (action === "reject") {
+          run.stepCheckpoints[step.id] = { status: "failed", output: notes || "Rejected by human", actor, completedAt: now };
+          if (step.nextOnFail) {
+            run.hopCount += 1;
+            run.currentStepId = step.nextOnFail;
+            action = "continue";
+            continue;
+          }
+          run.status = "failed";
+          run.currentStepId = null;
+          break;
+        }
+        if (action !== "approve") break;
+      }
+
+      let stepOutput = scrubTeamText(notes || `Completed ${step.title}`, actor).slice(0, 500);
+      let stepCost = 0;
+
+      if (step.kind === "agent_task") {
+        const botId = step.assigneeBotId || "enterprise-bot";
+        const taskRec = this.createTask(
+          {
+            title: `[DAG] ${wf.name}: ${step.title}`,
+            zone: step.zone || wf.scopeZone,
+            assignedBotId: botId,
+            assignedBotName: botId,
+          },
+          actor,
+        );
+        const previousOutputs = Object.entries(run.stepCheckpoints)
+          .filter(([, cp]) => cp.status === "completed" && typeof cp.output === "string")
+          .map(([sid, cp]) => ({ stepId: sid, output: cp.output || "" }));
+        try {
+          const aiRes = await runner({
+            botId,
+            workflowId: wf.id,
+            workflowName: wf.name,
+            stepId: step.id,
+            stepTitle: step.title,
+            zone: step.zone || wf.scopeZone,
+            previousOutputs,
+            actor,
+          });
+          if (!aiRes || !aiRes.output.trim()) {
+            throw new Error("ai_step_empty_output");
+          }
+          stepOutput = scrubTeamText(aiRes.output, botId).slice(0, 1200);
+          stepCost = typeof aiRes.costUsd === "number" && Number.isFinite(aiRes.costUsd) && aiRes.costUsd >= 0 ? aiRes.costUsd : 0;
+          this.updateTaskProgress(taskRec.id, { status: "completed", progressPct: 100, deliverable: stepOutput }, botId);
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : "agent_execution_failed";
+          this.updateTaskProgress(taskRec.id, { status: "blocked", blockerReason: errMsg }, botId);
+          run.stepCheckpoints[step.id] = { status: "failed", output: `Lỗi thực thi AI: ${errMsg}`, actor: botId, completedAt: Date.now() };
+          run.status = "failed";
+          this.createEscalation(
+            {
+              kind: "blocker",
+              title: `DAG Lỗi bước AI: ${step.title}`,
+              summaryLines: [`Quy trình: ${wf.name}`, `Bot phụ trách: ${botId}`, `Lỗi: ${errMsg}`],
+              zone: step.zone || wf.scopeZone,
+              relatedRunId: run.id,
+            },
+            botId,
+          );
+          break;
+        }
+      }
+
+      run.hopCount += 1;
+      run.spentUsd = Number((run.spentUsd + stepCost).toFixed(6));
+      run.stepCheckpoints[step.id] = {
+        status: "completed",
+        output: stepOutput,
+        actor: step.kind === "agent_task" ? (step.assigneeBotId || actor) : actor,
+        completedAt: Date.now(),
+      };
+      run.status = "running";
+      action = "continue";
+      run.currentStepId = step.nextOnPass ?? this.findNextSequentialStepId(wf.steps, step.id);
+    }
+
+    if (!run.currentStepId && run.status === "running") {
+      run.status = "completed";
+    }
+    run.updatedAt = Date.now();
+    this.state.dagRuns[run.id] = run;
+    this.state.updatedAt = run.updatedAt;
+    this.saveToDisk();
+    getWorkspaceAuditLedger().append("default", actor, "enterprise.dag_run_progressed", {
+      runId: run.id,
+      workflowId: wf.id,
+      status: run.status,
+      hopCount: run.hopCount,
+      spentUsd: run.spentUsd,
+    });
+    return structuredClone(run);
   }
 
   public startDagRun(workflowId: string, actor = "user"): DagRunInstance {

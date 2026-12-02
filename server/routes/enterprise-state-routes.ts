@@ -15,7 +15,7 @@ import { getEnterpriseMemoryIndex, type MemoryPreloadMode } from "../enterprise-
 import { listExecutionTraces, getExecutionTelemetrySummary, recordExecutionTrace } from "../enterprise-governance.ts";
 import { enqueueInLane, getSchedulerLaneStats } from "../enterprise-scheduler-lanes.ts";
 import { getEnterpriseBrainStore, matchesZone, type KnowledgeKind, type PromotionStatus } from "../enterprise-brain.ts";
-import { getEnterpriseTeamOrchestrator, type DagWorkflowStep, type WorkItemStatus, type WorkPriority } from "../enterprise-team.ts";
+import { getEnterpriseTeamOrchestrator, type DagAgentStepRunner, type DagWorkflowStep, type WorkItemStatus, type WorkPriority } from "../enterprise-team.ts";
 import { getEnterpriseOmnichannelGateway, type ChannelPlatform } from "../enterprise-omnichannel.ts";
 import { getEnterpriseSovereigntyManager } from "../enterprise-sovereignty.ts";
 import { PASS, type RouteHandler } from "./table.ts";
@@ -60,6 +60,7 @@ export interface EnterpriseStateRouteDeps {
   provisionPersonalBot?: (input: { email: string; name: string; zone?: string; botName: string; namespace: string }) => { id: string; name: string } | null;
   offboardPersonalBot?: (botId: string) => void;
   reactivatePersonalBot?: (botId: string, email: string) => void;
+  runDagAgentStep?: DagAgentStepRunner;
   runOmnichannelBotTurn?: (opts: {
     botId: string;
     platform: string;
@@ -1269,7 +1270,7 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         if ((body.action === "approve" || body.action === "reject") && !ctx.canApprove) {
           return json(res, 403, { error: "manager_or_admin_required_to_approve" });
         }
-        const run = orch.advanceDagRun(body.runId, body.action ?? "continue", ctx.actor, body.notes);
+        const run = await enqueueInLane("team_workflow", () => orch.advanceDagRunAsync(body.runId!, body.action ?? "continue", ctx.actor, body.notes, deps?.runDagAgentStep));
         return json(res, 200, { success: true, run, team: scopedTeam(ctx) });
       }
       if (!body.workflowId) return json(res, 400, { error: "workflowId or runId is required" });
@@ -1280,7 +1281,7 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         return json(res, 403, { error: "workflow_not_published" });
       }
       const wfId = body.workflowId;
-      const run = await enqueueInLane("team_workflow", async () => orch.startDagRun(wfId, ctx.actor));
+      const run = await enqueueInLane("team_workflow", () => orch.startDagRunAsync(wfId, ctx.actor, deps?.runDagAgentStep));
       return json(res, 200, { success: true, run, team: scopedTeam(ctx) });
     }
 
@@ -1679,7 +1680,7 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       const orch = getEnterpriseTeamOrchestrator();
       if (body.workflowId?.trim() && orch.getState().workflows[body.workflowId.trim()]) {
         const wfId = body.workflowId.trim();
-        const run = await enqueueInLane("team_workflow", async () => orch.startDagRun(wfId, `webhook:${body.source || "external"}`));
+        const run = await enqueueInLane("team_workflow", () => orch.startDagRunAsync(wfId, `webhook:${body.source || "external"}`, deps?.runDagAgentStep));
         getWorkspaceAuditLedger().append("default", `webhook:${body.source || "external"}`, "enterprise.webhook_ingest_accepted", {
           runId: run.id,
           workflowId: wfId,

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { configureRai2Entitlement, refreshRai2Entitlement } from "./rai2-entitlement.ts";
 import { getEnterpriseStateStore } from "./enterprise-state.ts";
-import { autoHandleTeamTagsFromBotReply, autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection, checkEnterpriseToolAccess, checkServerMarginGuard, screenEnterpriseInboundPrompt, stripEnterpriseControlTags } from "./enterprise-runtime-hooks.ts";
+import { autoExecuteEnterpriseToolsFromBotReply, autoHandleTeamTagsFromBotReply, autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection, checkEnterpriseToolAccess, checkServerMarginGuard, screenEnterpriseInboundPrompt, stripEnterpriseControlTags } from "./enterprise-runtime-hooks.ts";
 import { getEnterpriseTeamOrchestrator } from "./enterprise-team.ts";
 import { getEnterpriseGovernanceStore, resetEnterpriseGovernanceStoreForTest } from "./enterprise-governance.ts";
 import { createAgenticOsRoutes } from "./routes/agentic-routes.ts";
@@ -386,5 +386,16 @@ describe("Enterprise Runtime Hooks (Deep Upgrades)", () => {
     });
     expect(ok.allowed).toBe(true);
     expect(ok.sanitizedText).toContain("[REDACTED_PHONE]");
+  });
+
+  it("strips [ENTERPRISE_TOOL: ...] tags and executes custom tool hook safely via ABAC", async () => {
+    const raw = "Đang kiểm tra tồn kho [ENTERPRISE_TOOL: id=\"missing-tool\" payload='{\"sku\":\"SP01\"}'] cho bạn.";
+    const clean = stripEnterpriseControlTags(raw);
+    expect(clean).not.toContain("[ENTERPRISE_TOOL:");
+    expect(clean).toContain("Đang kiểm tra tồn kho");
+    const res = await autoExecuteEnterpriseToolsFromBotReply(raw, { botId: "bot-sales", botZone: "sales", actor: "sales@corp.vn" });
+    expect(res).toHaveLength(1);
+    expect(res[0]?.toolId).toBe("missing-tool");
+    expect(res[0]?.ok).toBe(false);
   });
 });

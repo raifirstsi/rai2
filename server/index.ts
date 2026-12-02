@@ -324,7 +324,7 @@ import { voiceNoteFailure } from "./tts/errors.ts";
 import { createDecider, deciderReady, describeDecider } from "./decider/index.ts"; import { createExtractor, describeHelpers } from "./extractor/index.ts";
 import { createStopLineRoutes } from "./routes/stop-line.ts"; import { createAgenticOsRoutes } from "./routes/agentic-routes.ts";
 import { createVirtualTablesRoutes } from "./routes/virtual-tables-routes.ts"; import { createSprint4Routes } from "./routes/sprint4-routes.ts"; import { createSprint5Routes } from "./routes/sprint5-routes.ts"; import { createEnterpriseStateRoutes } from "./routes/enterprise-state-routes.ts";
-import { applyEnterpriseInboundDlp, applyEnterpriseOutboundDlp, autoProposeDecisionFromBotReply, autoProposeKnowledgeFromBotReply, autoHandleTeamTagsFromBotReply, autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection, checkEmployeeTurnAccess, checkEnterpriseTurnPolicy, checkServerMarginGuard, isEnterpriseRuntimeBot, stripEnterpriseControlTags } from "./enterprise-runtime-hooks.ts"; import { getPulseScheduler } from "./pulse-scheduler.ts";
+import { applyEnterpriseInboundDlp, applyEnterpriseOutboundDlp, autoExecuteEnterpriseToolsFromBotReply, autoProposeDecisionFromBotReply, autoProposeKnowledgeFromBotReply, autoHandleTeamTagsFromBotReply, autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection, checkEmployeeTurnAccess, checkEnterpriseTurnPolicy, checkServerMarginGuard, isEnterpriseRuntimeBot, screenEnterpriseInboundPrompt, stripEnterpriseControlTags } from "./enterprise-runtime-hooks.ts"; import { recordExecutionTrace } from "./enterprise-governance.ts"; import { getPulseScheduler } from "./pulse-scheduler.ts";
 import { getEnterpriseTeamOrchestrator } from "./enterprise-team.ts"; import { getBudgetGuard } from "./budget-guard.ts"; import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts"; import { RunReaper } from "./agent/reaper.ts"; import { configureRai2Entitlement, getRai2EntitlementSnapshot, refreshRai2Entitlement } from "./rai2-entitlement.ts"; import { decideRoomResponder } from "./decider/room-routing.ts"; import { roomRoutingInput } from "./host/room-routing-input.ts";
 import { createLiveSession, liveAttachUrl, liveHistoryFrom, LiveSessionError, type LiveBot, type LiveHistoryMessage } from "./live-call.ts";
 import { LiveCallController, LiveCallSignedOutError, openLiveSocket } from "./live-call-controller.ts";
@@ -1403,6 +1403,33 @@ const attributeUsage = createUsageAttribution({ section: (botId) => store.bot(bo
         }
         if (teamHook.escalationId) {
           store.appendMessage(row.threadId, { role: "bot", kind: "activity", tool: { name: `[🚨 Cảnh báo cần Con người xử lý] ${teamHook.escalationId}`, ok: false } });
+        }
+        recordExecutionTrace({
+          sessionId: row.threadId,
+          userId: row.botName || row.botId,
+          botId: row.botId,
+          modelProvider: booked.model || "enterprise-llm",
+          reasoningEffort: "medium",
+          stages: ["Context", "Prompt/Policy", "Think", "Observe", "Outbound DLP"],
+          tokenCount: (booked.input || 0) + (booked.output || 0),
+          durationMs: 0,
+          toolsInvoked: [],
+        });
+        if (lastBotMsg.text.includes("[ENTERPRISE_TOOL:")) {
+          const toolRawText = lastBotMsg.text;
+          const toolThreadId = row.threadId;
+          const toolBotId = row.botId;
+          const toolZone = guardBot?.section;
+          const toolActor = row.botName || row.botId;
+          void autoExecuteEnterpriseToolsFromBotReply(toolRawText, { botId: toolBotId, botZone: toolZone, actor: toolActor }).then((toolResults) => {
+            for (const tr of toolResults) {
+              store.appendMessage(toolThreadId, {
+                role: "bot",
+                kind: "activity",
+                tool: { name: `[🔌 Enterprise API ${tr.toolId}] ${tr.ok ? `HTTP ${tr.status ?? 200}` : "Lỗi"}: ${tr.summary.slice(0, 240)}`, ok: tr.ok },
+              });
+            }
+          }).catch(() => {});
         }
         if (lastBotMsg.id) {
           const baseText = dlpRes.redactions.length > 0 ? dlpRes.sanitizedText : lastBotMsg.text;
@@ -3045,7 +3072,7 @@ function previewSystemPrompt(bot: BotRecord) {
     { id: "credential", label: "Credentials", text: agentsMounted ? CREDENTIAL_PROMPT + savedSecretsPrompt(botLogins.secretNamesFor(bot.id)) : "" },
     { id: "routine", label: "Triggers", text: agentsMounted ? TRIGGER_PROMPT : "" },
     { id: "profile", label: "Profile changes", text: agentsMounted ? PROFILE_PROMPT : "" },
-    { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) + buildEnterprisePromptSection(bot) },
+    { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) + buildEnterprisePromptSection(bot, "default", store.messagesFor(bot.threadId).findLast((m) => m.role === "user" && m.kind === "text" && typeof m.text === "string")?.text) },
     { id: "team-memory", label: "Team memory", text: teamMemory.systemPrompt(bot.section) + (agentsMounted ? TEAM_MEMORY_PROMPT : "") },
     teamAvailabilityPart(agentsMounted && coordination ? peers : []),
     { id: "memory", label: "Memory", text: memorySystemPrompt(bot.id, { managedWrites: agentsMounted, fileTools: Boolean(privateWorkspace), enabled: bot.memoryEnabled !== false }) },
@@ -7754,6 +7781,13 @@ async function beginTurn(
           });
         }
       }
+      const injScreen = screenEnterpriseInboundPrompt(resolvedImages.text, { actor: actorLabel, botId: bot.id, isExternalGuest: false });
+      if (!injScreen.allowed) {
+        throw Object.assign(
+          new Error(`Hệ thống bảo mật Enterprise đã chặn đầu vào chứa mẫu Prompt Injection (${injScreen.blockedReason || "prompt_injection"}).`),
+          { status: 400 },
+        );
+      }
       const inDlp = applyEnterpriseInboundDlp(resolvedImages.text, actorLabel);
       if (inDlp.redactions.length > 0) {
         resolvedImages.text = inDlp.sanitizedText;
@@ -8513,7 +8547,7 @@ async function beginTurn(
         { id: "routine-execution", label: "Routine execution", text: opts?.automationSource === "schedule" || opts?.automationSource === "manual" || opts?.automationSource === "startup" ? (confined ? READ_ONLY_ROUTINE_EXECUTION_PROMPT : ROUTINE_EXECUTION_PROMPT) : "" },
         { id: "profile", label: "Profile changes", text: profilePrompt },
         { id: "learn", label: "Skill authoring", text: learnPrompt },
-        { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) + buildEnterprisePromptSection(bot) },
+        { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) + buildEnterprisePromptSection(bot, "default", store.messagesFor(threadId).findLast((m) => m.role === "user" && m.kind === "text" && typeof m.text === "string")?.text) },
         { id: "team-memory", label: "Team memory", text: teamMemory.systemPrompt(bot.section) + (integrations.agents ? TEAM_MEMORY_PROMPT : "") },
         // Volatile, so a teammate starting or finishing never changes the stable half.
         teamAvailabilityPart(coordinationPrompt ? sectionPeers : []),
@@ -10318,7 +10352,7 @@ async function runClaimedGroupMemberTurn(
     { id: "recall", label: "Recall", text: integrations.agents && bot.memoryEnabled !== false ? SESSION_SEARCH_SYSTEM_PROMPT : "" }, { id: "just-do-it", label: "Just do it", text: preparedApprovalMode === "full" && !isUnattended(bot.id, threadId) ? JUST_DO_IT_PROMPT : "" },
     teamAvailabilityPart(outsideRoom),
     { id: "recent", label: "Recent work", text: recentWorkPrompt(recentLines) },
-    { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) + buildEnterprisePromptSection(bot) },
+    { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) + buildEnterprisePromptSection(bot, "default", typeof text === "string" ? text : undefined) },
     { id: "team-memory", label: "Team memory", text: teamMemory.systemPrompt(bot.section) + (integrations.agents ? TEAM_MEMORY_PROMPT : "") },
     { id: "memory", label: "Memory", text: roomMemory ? `\n${roomMemory.trim()}` : "" },
     { id: "skills", label: "Skills index", text: workspace ? skillsHost.skillsIndex(bot, threadId, instance) : "" },
@@ -12262,6 +12296,37 @@ ROUTES.push(createHostedSlackRoutes({ bot: (id) => store.bot(id), hostedReady: (
     } catch {
       return null;
     }
+  },
+  runDagAgentStep: async ({ botId, workflowName, stepTitle, zone, previousOutputs, actor }) => {
+    const startedAt = Date.now();
+    const targetBot = store.bot(botId) ?? store.bots.find((b) => isEnterpriseRuntimeBot(b)) ?? store.bots[0];
+    if (!targetBot) return null;
+    const threadId = targetBot.threadId;
+    const prevContext = previousOutputs.length > 0
+      ? "\nKết quả các bước trước:\n" + previousOutputs.map((p) => `- [${p.stepId}]: ${p.output.slice(0, 400)}`).join("\n")
+      : "";
+    const dagPrompt = `[DAG WORKFLOW: ${workflowName} · Zone: ${zone}] Thực thi bước: ${stepTitle}.${prevContext}\nHãy thực hiện ngắn gọn, rõ ràng và trả về kết quả cụ thể.`;
+    const beforeCount = store.messagesFor(threadId).length;
+    const outcome = startTurn(targetBot.id, dagPrompt, { threadId, sender: { name: `DAG:${actor}` } });
+    await Promise.race([outcome, new Promise((resolve) => setTimeout(resolve, 35_000))]);
+    const after = store.messagesFor(threadId).slice(beforeCount);
+    const reply = after.findLast((m) => m.role === "bot" && m.kind === "text" && typeof m.text === "string");
+    const outText = reply?.text?.trim() || "";
+    const estTokens = Math.ceil((dagPrompt.length + outText.length) / 4);
+    recordExecutionTrace({
+      sessionId: `dag:${threadId}`,
+      userId: actor,
+      botId: targetBot.id,
+      modelProvider: "dag-workflow-runtime",
+      reasoningEffort: "medium",
+      stages: ["DAG", "Context", "Think", "Observe"],
+      tokenCount: estTokens,
+      durationMs: Date.now() - startedAt,
+      toolsInvoked: [],
+      ...(outText ? {} : { blockedReason: "empty_ai_reply" }),
+    });
+    if (!outText) return null;
+    return { output: outText, costUsd: Number(((estTokens / 1_000_000) * 3).toFixed(6)) };
   },
   runOmnichannelBotTurn: async ({ botId, platform, channelGroupId, senderEmail, senderName, text, effectiveTier }) => {
     try {
