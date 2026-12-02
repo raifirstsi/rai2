@@ -16,7 +16,7 @@ services:
     volumes:
       - rai2_data:/var/lib/rai2
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4190/healthz"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4190/api/enterprise/healthz"]
       interval: 30s
       timeout: 5s
       retries: 3

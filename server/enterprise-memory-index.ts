@@ -5,6 +5,7 @@ import { extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts";
 import { matchesZone, type EnterpriseBrainState } from "./enterprise-brain.ts";
+import { scanAndRedactText, scanPromptInjection } from "./enterprise-dlp.ts";
 import { DATA_TIER_RANK, type DataClassificationTier } from "./enterprise-governance.ts";
 
 export type MemoryPreloadMode = "preload" | "on_demand";
@@ -324,16 +325,7 @@ export class EnterpriseMemoryIndex {
 
     const ftsQuery = sanitizeFtsQuery(query);
     if (ftsQuery) {
-      const rows = this.db
-        .prepare(
-          `SELECT d.doc_id, d.kind, d.title, d.content, d.zone, d.data_tier, d.preload_mode, d.source_file
-           FROM semantic_fts f
-           JOIN semantic_docs d ON d.doc_id = f.doc_id
-           WHERE semantic_fts MATCH ?
-           ORDER BY bm25(semantic_fts)
-           LIMIT 40`,
-        )
-        .all(ftsQuery) as Array<{
+      let rows: Array<{
         doc_id: string;
         kind: string;
         title: string;
@@ -342,7 +334,21 @@ export class EnterpriseMemoryIndex {
         data_tier: DataClassificationTier;
         preload_mode: MemoryPreloadMode;
         source_file: string | null;
-      }>;
+      }> = [];
+      try {
+        rows = this.db
+          .prepare(
+          `SELECT d.doc_id, d.kind, d.title, d.content, d.zone, d.data_tier, d.preload_mode, d.source_file
+           FROM semantic_fts f
+           JOIN semantic_docs d ON d.doc_id = f.doc_id
+           WHERE semantic_fts MATCH ?
+           ORDER BY bm25(semantic_fts)
+           LIMIT 40`,
+        )
+          .all(ftsQuery) as typeof rows;
+      } catch {
+        rows = [];
+      }
       for (const r of rows) {
         if (!matchesZone(r.zone, userZone)) continue;
         if ((DATA_TIER_RANK[r.data_tier] ?? 99) > maxRank) continue;
@@ -440,6 +446,15 @@ export class EnterpriseMemoryIndex {
     }
 
     if (!extractedText) throw new Error("no_extractable_text");
+    const inj = scanPromptInjection(extractedText, { mode: "warn", auditActor: input.actor || "admin" });
+    const strippedTags = inj.sanitizedText.replace(/<\/?enterprise_context_data>/gi, "[TAG_REMOVED]");
+    const dlp = scanAndRedactText(strippedTags, {
+      dlpEnabled: true,
+      censorshipEnabled: false,
+      auditActor: input.actor || "admin",
+      auditAction: "enterprise.document_upload_dlp",
+    });
+    extractedText = dlp.sanitizedText;
     const docId = `doc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const title = input.filename.replace(/\.[^.]+$/, "").slice(0, 160) || "Tài liệu công ty";
     this.upsertSemanticDoc({

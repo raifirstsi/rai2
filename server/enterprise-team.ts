@@ -1225,6 +1225,7 @@ export class EnterpriseTeamOrchestrator {
     }
     for (const r of Object.values(this.state.reminders)) {
       if (!r.enabled) continue;
+      if (!this.shouldTriggerReminder(r.id, new Date(now)).allowed) continue;
       const minIntervalMs =
         r.schedule === "hourly" ? 55 * 60_000 : r.schedule === "weekly_mon" ? 6 * 86_400_000 : 23 * 3_600_000;
       if (!r.lastTriggeredAt || now - r.lastTriggeredAt >= minIntervalMs) {

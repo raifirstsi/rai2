@@ -121,10 +121,10 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         return json(res, 429, { error: "rate_limit_exceeded" });
       }
     }
-    if (method === "GET" && path === "/healthz") {
+    if (method === "GET" && (path === "/healthz" || path === "/api/enterprise/healthz")) {
       return json(res, 200, { ok: true, status: "alive", ts: Date.now() });
     }
-    if (method === "GET" && path === "/readyz") {
+    if (method === "GET" && (path === "/readyz" || path === "/api/enterprise/readyz")) {
       return json(res, 200, { ok: true, status: "ready", lanes: getSchedulerLaneStats(), ts: Date.now() });
     }
 

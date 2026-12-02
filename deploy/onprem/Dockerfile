@@ -5,5 +5,5 @@ COPY . /app
 ENV NODE_ENV=production
 ENV OPENMAUSBOT_DATA_DIR=/var/lib/rai2
 EXPOSE 4190
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD curl -fsS http://127.0.0.1:4190/healthz || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD curl -fsS http://127.0.0.1:4190/api/enterprise/healthz || exit 1
 CMD ["node", "dist-server/index.js"]
