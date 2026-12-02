@@ -1824,6 +1824,27 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       }
     }
 
+    if (method === "GET" && path === "/api/enterprise/memory/documents") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const isAdmin = Boolean(auth.scopes.includes("admin"));
+      const email = (auth.kind === "session" ? auth.session.email : undefined)?.toLowerCase();
+      const emp = email ? getEnterpriseGovernanceStore().getState().employees[email] : undefined;
+      const zone = isAdmin ? "all" : (emp?.zone || "all");
+      return json(res, 200, { documents: getEnterpriseMemoryIndex().listUploadedDocuments(zone) });
+    }
+
+    if (method === "DELETE" && path.startsWith("/api/enterprise/memory/documents/")) {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const docId = decodeURIComponent(path.slice("/api/enterprise/memory/documents/".length)).trim();
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const deleted = getEnterpriseMemoryIndex().deleteSemanticDoc(docId, actor);
+      if (!deleted) return json(res, 404, { error: "document_not_found" });
+      return json(res, 200, { success: true, documents: getEnterpriseMemoryIndex().listUploadedDocuments("all") });
+    }
+
     if (method === "POST" && path === "/api/enterprise/memory/cleanup-ttl") {
       if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
       if (requireEnterpriseVip(res, json)) return;

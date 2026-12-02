@@ -70,6 +70,7 @@ export function EnterpriseBrainPanel() {
   const [ftsHits, setFtsHits] = useState<Array<{ docId: string; kind: string; title: string; snippet: string; zone: string; preloadMode: string }>>([]);
   const [docZone, setDocZone] = useState("all");
   const [docPreload, setDocPreload] = useState<"preload" | "on_demand">("on_demand");
+  const [uploadedDocs, setUploadedDocs] = useState<Array<{ docId: string; title: string; zone: string; preloadMode: string; sourceFile: string | null }>>([]);
   const [err, setErr] = useState<string | null>(null);
 
   // Decision form
@@ -98,6 +99,13 @@ export function EnterpriseBrainPanel() {
         return;
       }
       setBrain(data.brain);
+      try {
+        const dResp = await fetch("/api/enterprise/memory/documents");
+        if (dResp.ok) {
+          const dData = (await dResp.json()) as { documents?: typeof uploadedDocs };
+          if (dData.documents) setUploadedDocs(dData.documents);
+        }
+      } catch {}
     } catch {
       setErr("Lỗi kết nối máy chủ.");
     }
@@ -246,6 +254,23 @@ export function EnterpriseBrainPanel() {
     }
   };
 
+  const handleDeleteUploadedDoc = async (docId: string) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const resp = await fetch(`/api/enterprise/memory/documents/${encodeURIComponent(docId)}`, { method: "DELETE" });
+      const data = (await resp.json()) as { documents?: typeof uploadedDocs; error?: string };
+      if (!resp.ok) {
+        setErr(data.error || "Không thể xóa tài liệu.");
+        return;
+      }
+      if (data.documents) setUploadedDocs(data.documents);
+      setMsg("Đã xóa tài liệu khỏi Bộ nhớ FTS5.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleUploadDoc = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -280,6 +305,7 @@ export function EnterpriseBrainPanel() {
         return;
       }
       setMsg(`Đã nạp tài liệu "${data.document?.title}" (${data.document?.charsIndexed ?? 0} ký tự) vào Bộ nhớ FTS5.`);
+      await loadBrain();
     } finally {
       setBusy(false);
       e.target.value = "";
@@ -334,6 +360,17 @@ export function EnterpriseBrainPanel() {
             <button type="submit" disabled={busy} className="rounded-lg bg-raised px-3 py-1.5 font-medium text-ink hover:bg-control">Tra cứu FTS5</button>
           </form>
         </div>
+        {uploadedDocs.length > 0 && (
+          <div className="space-y-1 pt-1 border-t border-hairline/30">
+            <div className="text-[11px] font-medium text-ink-secondary">Tài liệu đã nạp ({uploadedDocs.length})</div>
+            {uploadedDocs.map((d) => (
+              <div key={d.docId} className="flex items-center justify-between gap-2 rounded bg-inset px-2 py-1 text-[11px]">
+                <span className="text-ink truncate">{d.title} ({d.sourceFile || "doc"}) · Zone: {d.zone} · {d.preloadMode}</span>
+                <button type="button" disabled={busy} onClick={() => void handleDeleteUploadedDoc(d.docId)} className="text-rose-600 hover:underline shrink-0">Xóa</button>
+              </div>
+            ))}
+          </div>
+        )}
         {ftsHits.length > 0 && (
           <div className="space-y-1 pt-1 border-t border-hairline/30">
             {ftsHits.map((h) => (

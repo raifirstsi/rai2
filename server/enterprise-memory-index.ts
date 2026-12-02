@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts";
 import { matchesZone, type EnterpriseBrainState } from "./enterprise-brain.ts";
@@ -418,7 +418,9 @@ export class EnterpriseMemoryIndex {
     if (input.buffer.byteLength === 0) throw new Error("empty_file");
     if (input.buffer.byteLength > MAX_UPLOAD_BYTES) throw new Error("file_too_large_max_10mb");
 
-    const ext = extname(input.filename.trim()).toLowerCase();
+    const baseOnly = basename(input.filename.trim().split("\0").join("").replace(/\\/g, "/"));
+    const safeFilename = baseOnly.replace(/\.\.+/g, "_").replace(/[/\\]+/g, "_").slice(0, 160) || "document.txt";
+    const ext = extname(safeFilename).toLowerCase();
     const head = input.buffer.subarray(0, 8);
     // Block executables (MZ / ELF) even if renamed
     if ((head[0] === 0x4d && head[1] === 0x5a) || (head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46)) {
@@ -455,8 +457,14 @@ export class EnterpriseMemoryIndex {
       auditAction: "enterprise.document_upload_dlp",
     });
     extractedText = dlp.sanitizedText;
+    const uploadedCount = (
+      this.db.prepare("SELECT COUNT(*) AS cnt FROM semantic_docs WHERE kind = 'uploaded_document'").get() as { cnt: number }
+    ).cnt;
+    if (uploadedCount >= 500) {
+      throw new Error("uploaded_documents_limit_reached_max_500");
+    }
     const docId = `doc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const title = input.filename.replace(/\.[^.]+$/, "").slice(0, 160) || "Tài liệu công ty";
+    const title = safeFilename.replace(/\.[^.]+$/, "").slice(0, 160) || "Tài liệu công ty";
     this.upsertSemanticDoc({
       docId,
       kind: "uploaded_document",
@@ -465,7 +473,7 @@ export class EnterpriseMemoryIndex {
       zone: input.zone,
       dataTier: input.dataTier ?? "internal",
       preloadMode: input.preloadMode ?? "on_demand",
-      sourceFile: input.filename.slice(0, 160),
+      sourceFile: safeFilename,
     });
     getWorkspaceAuditLedger().append("default", input.actor || "admin", "enterprise.document_uploaded", {
       docId,
@@ -474,6 +482,51 @@ export class EnterpriseMemoryIndex {
       zone: input.zone,
     });
     return { docId, title, charsIndexed: extractedText.length };
+  }
+
+  public listUploadedDocuments(zone = "all"): Array<{
+    docId: string;
+    title: string;
+    zone: string;
+    dataTier: string;
+    preloadMode: string;
+    sourceFile: string | null;
+    createdAt: number;
+  }> {
+    const rows = this.db
+      .prepare(
+        "SELECT doc_id, title, zone, data_tier, preload_mode, source_file, created_at FROM semantic_docs WHERE kind = 'uploaded_document' ORDER BY created_at DESC LIMIT 100",
+      )
+      .all() as Array<{
+      doc_id: string;
+      title: string;
+      zone: string;
+      data_tier: string;
+      preload_mode: string;
+      source_file: string | null;
+      created_at: number;
+    }>;
+    return rows
+      .filter((r) => matchesZone(r.zone, zone))
+      .map((r) => ({
+        docId: r.doc_id,
+        title: r.title,
+        zone: r.zone,
+        dataTier: r.data_tier,
+        preloadMode: r.preload_mode,
+        sourceFile: r.source_file,
+        createdAt: r.created_at,
+      }));
+  }
+
+  public deleteSemanticDoc(docId: string, actor = "admin"): boolean {
+    const res = this.db.prepare("DELETE FROM semantic_docs WHERE doc_id = ?").run(docId);
+    this.db.prepare("DELETE FROM semantic_fts WHERE doc_id = ?").run(docId);
+    const deleted = Number(res.changes ?? 0) > 0;
+    if (deleted) {
+      getWorkspaceAuditLedger().append("default", actor, "enterprise.document_deleted", { docId });
+    }
+    return deleted;
   }
 }
 

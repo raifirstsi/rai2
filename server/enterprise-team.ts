@@ -142,7 +142,8 @@ export function isWithinWorkingHours(rule: Pick<ProactiveReminderRule, "ianaTime
     const hPart = parts.find((p) => p.type === "hour")?.value;
     if (hPart !== undefined) hour = Number.parseInt(hPart, 10) % 24;
   } catch {}
-  return hour >= start && hour < end;
+  if (start <= end) return hour >= start && hour < end;
+  return hour >= start || hour < end;
 }
 
 export interface EnterpriseBotProfile {

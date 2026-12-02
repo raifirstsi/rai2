@@ -132,4 +132,18 @@ describe("Enterprise Stage 5: 3-Tier SQLite FTS5 Memory & Safe Document Upload",
     expect(doc?.snippet).not.toContain("<system>");
     expect(doc?.snippet).toContain("[REDACTED_API_KEY]");
   });
+
+  it("lists, deletes, and sanitizes path traversal in uploaded document filenames", () => {
+    const idx = new EnterpriseMemoryIndex(":memory:");
+    const res = idx.ingestUploadedDocument({
+      filename: "../../../../etc/passwd.txt",
+      buffer: Buffer.from("Nội dung SOP hợp lệ", "utf8"),
+      zone: "sales",
+    });
+    const docs = idx.listUploadedDocuments("sales");
+    expect(docs).toHaveLength(1);
+    expect(docs[0]?.sourceFile).not.toContain("..");
+    expect(idx.deleteSemanticDoc(res.docId, "admin")).toBe(true);
+    expect(idx.listUploadedDocuments("sales")).toHaveLength(0);
+  });
 });
