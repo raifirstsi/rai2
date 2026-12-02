@@ -1,4 +1,4 @@
-import { getEnterpriseMemoryIndex } from "./enterprise-memory-index.js";
+import { getEnterpriseMemoryIndex } from "./enterprise-memory-index.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts";
