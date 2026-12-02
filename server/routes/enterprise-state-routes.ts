@@ -1256,7 +1256,8 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       if (wf.status !== "published" && !ctx.isAdmin) {
         return json(res, 403, { error: "workflow_not_published" });
       }
-      const run = orch.startDagRun(body.workflowId, ctx.actor);
+      const wfId = body.workflowId;
+      const run = await enqueueInLane("team_workflow", async () => orch.startDagRun(wfId, ctx.actor));
       return json(res, 200, { success: true, run, team: scopedTeam(ctx) });
     }
 
@@ -1594,6 +1595,7 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       const body = (await readBody(req)) as {
         eventId?: string;
         source?: string;
+        workflowId?: string;
         title?: string;
         description?: string;
         zone?: string;
@@ -1638,7 +1640,18 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       if (injTitle.blocked || injDesc.blocked) {
         return json(res, 400, { error: "prompt_injection_blocked" });
       }
-      const task = getEnterpriseTeamOrchestrator().createTask(
+      const orch = getEnterpriseTeamOrchestrator();
+      if (body.workflowId?.trim() && orch.getState().workflows[body.workflowId.trim()]) {
+        const wfId = body.workflowId.trim();
+        const run = await enqueueInLane("team_workflow", async () => orch.startDagRun(wfId, `webhook:${body.source || "external"}`));
+        getWorkspaceAuditLedger().append("default", `webhook:${body.source || "external"}`, "enterprise.webhook_ingest_accepted", {
+          runId: run.id,
+          workflowId: wfId,
+          source: body.source || "external",
+        });
+        return json(res, 200, { ok: true, runId: run.id });
+      }
+      const task = orch.createTask(
         {
           title: body.title?.trim() || `Sự kiện từ ${body.source || "Webhook"}`,
           description: body.description?.trim() || rawJson.slice(0, 1000),

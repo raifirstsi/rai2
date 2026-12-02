@@ -287,6 +287,27 @@ export function EnterpriseCeoConsolePanel() {
     }
   };
 
+  const handleTestTool = async (id: string, name: string) => {
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const resp = await fetch("/api/enterprise/tools/invoke", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ toolId: id, payload: { ping: true } }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; status?: number; error?: string };
+      if (!resp.ok || !data.ok) {
+        setErr(`Test công cụ ${name} thất bại: ${data.error || resp.status}`);
+        return;
+      }
+      setMsg(`Test công cụ ${name} thành công (HTTP ${data.status ?? 200}).`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleDeleteTool = async (id: string) => {
     setBusy(true);
     setErr(null);
@@ -540,7 +561,10 @@ export function EnterpriseCeoConsolePanel() {
                 {tools.map((t) => (
                   <div key={t.id} className="flex items-center justify-between gap-2 border-t border-hairline/30 pt-1 text-[11px]">
                     <span className="text-ink"><strong>{t.name}</strong> ({t.method}) · <code>{t.url}</code> · Key: {t.hasApiKey ? t.apiKeyMasked : "không"}</span>
-                    <button type="button" disabled={busy} onClick={() => void handleDeleteTool(t.id)} className="text-rose-600 hover:underline">Xóa</button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button type="button" disabled={busy} onClick={() => void handleTestTool(t.id, t.name)} className="text-sky-600 hover:underline">Test</button>
+                      <button type="button" disabled={busy} onClick={() => void handleDeleteTool(t.id)} className="text-rose-600 hover:underline">Xóa</button>
+                    </div>
                   </div>
                 ))}
               </div>

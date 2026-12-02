@@ -6,6 +6,7 @@ import { getEnterpriseGovernanceStore, resolveSensitivityModelRoute, type DataCl
 import { getEnterpriseBrainStore, matchesZone } from "./enterprise-brain.ts";
 import { getEnterpriseTeamOrchestrator, type WorkItemStatus } from "./enterprise-team.ts";
 import { scanAndRedactText, scanPromptInjection, type DlpScanResult } from "./enterprise-dlp.ts";
+import { getEnterpriseToolsManager } from "./enterprise-tools.ts";
 import { recordExecutionTrace } from "./enterprise-governance.ts";
 
 export interface EnterpriseBotLike {
@@ -198,6 +199,18 @@ export function buildEnterprisePromptSection(
   } catch {
     // Non-fatal
   }
+
+  try {
+    const customTools = getEnterpriseToolsManager().listToolsMasked().filter((t) => t.enabled);
+    if (customTools.length > 0) {
+      parts.push(
+        [
+          "### CÔNG CỤ API DOANH NGHIỆP ĐÃ KẾT NỐI (qua ABAC + Anti-SSRF)",
+          ...customTools.slice(0, 12).map((t) => `- ${t.name} (${t.id}): ${t.description || t.method}`),
+        ].join("\n"),
+      );
+    }
+  } catch {}
 
   const body = parts.join("\n\n");
   const boundedBody = body.length > MAX_TOTAL_CONTEXT_CHARS ? `${body.slice(0, MAX_TOTAL_CONTEXT_CHARS)}…` : body;
