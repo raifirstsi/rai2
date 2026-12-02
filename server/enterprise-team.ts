@@ -122,10 +122,27 @@ export interface ProactiveReminderRule {
   schedule: "hourly" | "daily_0900" | "daily_1700" | "weekly_mon";
   targetZone: string;
   targetChannel: "dashboard" | "group_chat";
+  ianaTimezone?: string;
+  workStartHour?: number;
+  workEndHour?: number;
+  ownerEmail?: string;
   enabled: boolean;
   createdBy: string;
   createdAt: number;
   lastTriggeredAt?: number;
+}
+
+export function isWithinWorkingHours(rule: Pick<ProactiveReminderRule, "ianaTimezone" | "workStartHour" | "workEndHour">, now = new Date()): boolean {
+  const tz = rule.ianaTimezone?.trim() || "Asia/Ho_Chi_Minh";
+  const start = rule.workStartHour ?? 8;
+  const end = rule.workEndHour ?? 20;
+  let hour = now.getHours();
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", hour12: false }).formatToParts(now);
+    const hPart = parts.find((p) => p.type === "hour")?.value;
+    if (hPart !== undefined) hour = Number.parseInt(hPart, 10) % 24;
+  } catch {}
+  return hour >= start && hour < end;
 }
 
 export interface EnterpriseBotProfile {
@@ -1130,12 +1147,25 @@ export class EnterpriseTeamOrchestrator {
     return structuredClone(card);
   }
 
+  public shouldTriggerReminder(ruleId: string, now = new Date()): { allowed: boolean; reason?: string } {
+    const rule = this.state.reminders[ruleId];
+    if (!rule || !rule.enabled) return { allowed: false, reason: "reminder_disabled_or_missing" };
+    if (!isWithinWorkingHours(rule, now)) {
+      return { allowed: false, reason: "outside_working_hours" };
+    }
+    return { allowed: true };
+  }
+
   public createReminder(
     input: {
       title: string;
       schedule?: ProactiveReminderRule["schedule"];
       targetZone?: string;
       targetChannel?: ProactiveReminderRule["targetChannel"];
+      ianaTimezone?: string;
+      workStartHour?: number;
+      workEndHour?: number;
+      ownerEmail?: string;
     },
     actor = "admin",
   ): ProactiveReminderRule {
@@ -1148,6 +1178,10 @@ export class EnterpriseTeamOrchestrator {
       schedule: input.schedule ?? "daily_1700",
       targetZone: (input.targetZone ?? "all").trim() || "all",
       targetChannel: input.targetChannel ?? "dashboard",
+      ianaTimezone: input.ianaTimezone?.trim() || "Asia/Ho_Chi_Minh",
+      workStartHour: typeof input.workStartHour === "number" ? Math.max(0, Math.min(23, input.workStartHour)) : 8,
+      workEndHour: typeof input.workEndHour === "number" ? Math.max(1, Math.min(24, input.workEndHour)) : 20,
+      ...(input.ownerEmail?.trim() ? { ownerEmail: input.ownerEmail.trim() } : {}),
       enabled: true,
       createdBy: actor,
       createdAt: now,

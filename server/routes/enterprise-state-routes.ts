@@ -11,6 +11,7 @@ import { getEnterpriseGovernanceStore, ROLE_DEFAULT_MAX_TIER, type DataClassific
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { scanAndRedactText, scanPromptInjection } from "../enterprise-dlp.ts";
 import { getEnterpriseToolsManager, type EnterpriseToolMethod } from "../enterprise-tools.ts";
+import { getEnterpriseMemoryIndex, type MemoryPreloadMode } from "../enterprise-memory-index.ts";
 import { listExecutionTraces, getExecutionTelemetrySummary, recordExecutionTrace } from "../enterprise-governance.ts";
 import { enqueueInLane, getSchedulerLaneStats } from "../enterprise-scheduler-lanes.ts";
 import { getEnterpriseBrainStore, matchesZone, type KnowledgeKind, type PromotionStatus } from "../enterprise-brain.ts";
@@ -98,7 +99,8 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
   return async ({ req, res, path, method, url, auth, json, readBody: rawReadBody }) => {
     const readBody: typeof rawReadBody = async (r, ...args) => {
       const parsed = await (rawReadBody as (...a: unknown[]) => Promise<unknown>)(r, ...args);
-      if (parsed && Buffer.byteLength(JSON.stringify(parsed), "utf8") > 1_048_576) {
+      const capBodyBytes = path === "/api/enterprise/memory/upload" ? 14_680_064 : 1_048_576;
+      if (parsed && Buffer.byteLength(JSON.stringify(parsed), "utf8") > capBodyBytes) {
         throw new Error("payload_too_large_max_1mb");
       }
       return parsed as Awaited<ReturnType<typeof rawReadBody>>;
@@ -106,7 +108,8 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
     if (path.startsWith("/api/enterprise/") || path.startsWith("/api/webhooks/")) {
       const reqHeaders = req?.headers ?? {};
       const contentLen = Number(reqHeaders["content-length"] ?? 0);
-      if (Number.isFinite(contentLen) && contentLen > 1_048_576) {
+      const capBytes = path === "/api/enterprise/memory/upload" ? 14_680_064 : 1_048_576;
+      if (Number.isFinite(contentLen) && contentLen > capBytes) {
         return json(res, 413, { error: "payload_too_large_max_1mb" });
       }
       const remoteAddr = String(req?.socket?.remoteAddress ?? "unknown").trim();
@@ -118,6 +121,13 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         return json(res, 429, { error: "rate_limit_exceeded" });
       }
     }
+    if (method === "GET" && path === "/healthz") {
+      return json(res, 200, { ok: true, status: "alive", ts: Date.now() });
+    }
+    if (method === "GET" && path === "/readyz") {
+      return json(res, 200, { ok: true, status: "ready", lanes: getSchedulerLaneStats(), ts: Date.now() });
+    }
+
     // 0. GET /api/custom/license-status - Inspect active Custom On-Premise Ed25519 license metadata
     if (method === "GET" && path === "/api/custom/license-status") {
       if (!auth?.scopes.includes("admin")) {
@@ -1288,11 +1298,24 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         schedule?: "hourly" | "daily_0900" | "daily_1700" | "weekly_mon";
         targetZone?: string;
         targetChannel?: "dashboard" | "group_chat";
+        ianaTimezone?: string;
+        workStartHour?: number;
+        workEndHour?: number;
+        ownerEmail?: string;
       };
       if (!body.title?.trim()) return json(res, 400, { error: "title is required" });
       const orch = getEnterpriseTeamOrchestrator();
       const reminder = orch.createReminder(
-        { title: body.title, schedule: body.schedule, targetZone: body.targetZone, targetChannel: body.targetChannel },
+        {
+          title: body.title,
+          schedule: body.schedule,
+          targetZone: body.targetZone,
+          targetChannel: body.targetChannel,
+          ianaTimezone: body.ianaTimezone,
+          workStartHour: body.workStartHour,
+          workEndHour: body.workEndHour,
+          ownerEmail: body.ownerEmail,
+        },
         ctx.actor,
       );
       return json(res, 200, { success: true, reminder, team: scopedTeam(ctx) });
@@ -1748,6 +1771,59 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         actor,
       );
       return json(res, 200, { success: true, policy });
+    }
+
+    if (method === "GET" && path === "/api/enterprise/memory/search") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const q = url.searchParams.get("q") || "";
+      const zone = url.searchParams.get("zone") || "all";
+      const tier = (url.searchParams.get("tier") as DataClassificationTier) || "internal";
+      const idx = getEnterpriseMemoryIndex();
+      idx.backfillFromBrain(getEnterpriseBrainStore().getState());
+      const hits = idx.searchRelevantMemory(q, zone, tier, 10);
+      return json(res, 200, { hits });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/memory/upload") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req, 14_680_064)) as {
+        filename?: string;
+        contentBase64?: string;
+        contentText?: string;
+        zone?: string;
+        dataTier?: DataClassificationTier;
+        preloadMode?: MemoryPreloadMode;
+      };
+      if (!body.filename?.trim() || (!body.contentBase64 && !body.contentText)) {
+        return json(res, 400, { error: "filename and contentBase64 or contentText are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      try {
+        const buf = body.contentBase64
+          ? Buffer.from(body.contentBase64, "base64")
+          : Buffer.from(body.contentText || "", "utf8");
+        const out = getEnterpriseMemoryIndex().ingestUploadedDocument({
+          filename: body.filename.trim(),
+          buffer: buf,
+          zone: body.zone || "all",
+          dataTier: body.dataTier || "internal",
+          preloadMode: body.preloadMode || "on_demand",
+          actor,
+        });
+        return json(res, 200, { success: true, document: out });
+      } catch (err) {
+        return json(res, 400, { error: err instanceof Error ? err.message : "upload_failed" });
+      }
+    }
+
+    if (method === "POST" && path === "/api/enterprise/memory/cleanup-ttl") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const removed = getEnterpriseMemoryIndex().pruneExpiredEpisodicMemories();
+      return json(res, 200, { success: true, removed });
     }
 
     if (method === "GET" && path === "/api/enterprise/traces") {

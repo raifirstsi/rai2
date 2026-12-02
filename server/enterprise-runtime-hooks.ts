@@ -4,6 +4,7 @@ import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts";
 import { getBusinessPulseEngine } from "./business-pulse.ts";
 import { getEnterpriseGovernanceStore, resolveSensitivityModelRoute, type DataClassificationTier } from "./enterprise-governance.ts";
 import { getEnterpriseBrainStore, matchesZone } from "./enterprise-brain.ts";
+import { getEnterpriseMemoryIndex } from "./enterprise-memory-index.ts";
 import { getEnterpriseTeamOrchestrator, type WorkItemStatus } from "./enterprise-team.ts";
 import { scanAndRedactText, scanPromptInjection, type DlpScanResult } from "./enterprise-dlp.ts";
 import { getEnterpriseToolsManager } from "./enterprise-tools.ts";
@@ -207,6 +208,25 @@ export function buildEnterprisePromptSection(
         [
           "### CÔNG CỤ API DOANH NGHIỆP ĐÃ KẾT NỐI (qua ABAC + Anti-SSRF)",
           ...customTools.slice(0, 12).map((t) => `- ${t.name} (${t.id}): ${t.description || t.method}`),
+        ].join("\n"),
+      );
+    }
+  } catch {}
+
+  try {
+    const memIdx = getEnterpriseMemoryIndex();
+    memIdx.backfillFromBrain(getEnterpriseBrainStore().getState());
+    const memHits = memIdx.searchRelevantMemory(
+      bot?.section || "",
+      bot?.section || "all",
+      "internal",
+      6,
+    );
+    if (memHits.length > 0) {
+      parts.push(
+        [
+          "### BỘ NHỚ NGỮ NGHĨA FTS5 & TÀI LIỆU DOANH NGHIỆP",
+          ...memHits.map((h) => `- [${h.kind}] ${h.title}: ${h.snippet.slice(0, 220)}`),
         ].join("\n"),
       );
     }

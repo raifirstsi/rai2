@@ -62,6 +62,10 @@ interface ReminderRule {
   title: string;
   schedule: string;
   targetZone: string;
+  ianaTimezone?: string;
+  workStartHour?: number;
+  workEndHour?: number;
+  ownerEmail?: string;
 }
 
 interface TeamState {
@@ -111,6 +115,13 @@ export function EnterpriseTeamPanel() {
 
   const [remTitle, setRemTitle] = useState("");
   const [remZone, setRemZone] = useState("all");
+  const [remTz, setRemTz] = useState("Asia/Ho_Chi_Minh");
+  const [remStartHour, setRemStartHour] = useState(8);
+  const [remEndHour, setRemEndHour] = useState(20);
+  const [dagBuilderSteps, setDagBuilderSteps] = useState<Array<{ title: string; kind: "ai_task" | "human_approval" }>>([
+    { title: "AI Tổng hợp & Soạn thảo", kind: "ai_task" },
+    { title: "Sếp duyệt trước khi xuất", kind: "human_approval" },
+  ]);
   const [digestMd, setDigestMd] = useState("");
 
   const loadTeam = useCallback(async () => {
@@ -304,7 +315,15 @@ export function EnterpriseTeamPanel() {
       const resp = await fetch("/api/enterprise/team/reminders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: remTitle, targetZone: remZone, schedule: "daily_1700" }),
+        body: JSON.stringify({
+          title: remTitle,
+          schedule: "daily_1700",
+          targetZone: remZone,
+          targetChannel: "dashboard",
+          ianaTimezone: remTz,
+          workStartHour: remStartHour,
+          workEndHour: remEndHour,
+        }),
       });
       const data = (await resp.json()) as { success?: boolean; team?: TeamState; error?: string };
       if (!resp.ok || !data.success) {
@@ -608,6 +627,24 @@ export function EnterpriseTeamPanel() {
 
       {subTab === "dag" && (
         <div className="space-y-4">
+          <div className="rounded-xl border border-hairline/40 bg-card p-3 text-xs space-y-2">
+            <div className="font-medium text-ink">Visual Workflow Builder (Thiết kế Quy trình Trực quan)</div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {dagBuilderSteps.map((st, idx) => (
+                <div key={idx} className="flex items-center gap-1.5">
+                  <span className={cn("rounded-lg border px-2.5 py-1 font-medium", st.kind === "human_approval" ? "border-amber-500/40 bg-amber-500/10 text-amber-600" : "border-sky-500/40 bg-sky-500/10 text-sky-600")}>
+                    {st.kind === "human_approval" ? "[Sếp duyệt] " : "[AI] "}{st.title}
+                  </span>
+                  {idx < dagBuilderSteps.length - 1 && <span className="text-ink-tertiary">→</span>}
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => setDagBuilderSteps((p) => [...p, { title: `Bước AI #${p.length + 1}`, kind: "ai_task" }])} className="rounded-lg bg-sky-500/15 px-2.5 py-1 text-sky-600">+ Thêm bước AI</button>
+              <button type="button" onClick={() => setDagBuilderSteps((p) => [...p, { title: "Chờ sếp duyệt", kind: "human_approval" }])} className="rounded-lg bg-amber-500/15 px-2.5 py-1 text-amber-600">+ Thêm bước Chờ sếp duyệt</button>
+            </div>
+          </div>
+
           <form onSubmit={(e) => void handleCreateDag(e)} className="flex flex-wrap gap-2 rounded-xl border border-hairline/40 bg-card p-3 text-xs">
             <input value={dagName} onChange={(e) => setDagName(e.target.value)} placeholder="Tên quy trình tự động (VD: Chốt đơn & Duyệt chi)..." className="flex-1 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
             <input value={dagZone} onChange={(e) => setDagZone(e.target.value)} placeholder="Zone" className="w-28 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
@@ -681,6 +718,14 @@ export function EnterpriseTeamPanel() {
           <form onSubmit={(e) => void handleCreateReminder(e)} className="flex flex-wrap gap-2 rounded-xl border border-hairline/40 bg-card p-3 text-xs">
             <input value={remTitle} onChange={(e) => setRemTitle(e.target.value)} placeholder="Nội dung nhắc việc / báo cáo định kỳ..." className="flex-1 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
             <input value={remZone} onChange={(e) => setRemZone(e.target.value)} placeholder="Zone" className="w-24 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+            <select value={remTz} onChange={(e) => setRemTz(e.target.value)} className="rounded-lg border border-hairline/40 bg-inset px-2 py-1.5 text-ink">
+              <option value="Asia/Ho_Chi_Minh">Asia/Ho_Chi_Minh (VN)</option>
+              <option value="America/New_York">America/New_York (US)</option>
+              <option value="Europe/London">Europe/London (UK)</option>
+              <option value="Asia/Tokyo">Asia/Tokyo (JP)</option>
+            </select>
+            <input type="number" min={0} max={23} value={remStartHour} onChange={(e) => setRemStartHour(Number(e.target.value))} className="w-16 rounded-lg border border-hairline/40 bg-inset px-2 py-1.5 text-ink" title="Giờ bắt đầu" />
+            <input type="number" min={1} max={24} value={remEndHour} onChange={(e) => setRemEndHour(Number(e.target.value))} className="w-16 rounded-lg border border-hairline/40 bg-inset px-2 py-1.5 text-ink" title="Giờ kết thúc" />
             <button type="submit" disabled={busy || !remTitle.trim()} className="rounded-lg bg-accent px-3 py-1.5 font-medium text-white disabled:opacity-50">Tạo lịch</button>
             <button type="button" disabled={busy} onClick={() => void handleSweep()} className="inline-flex items-center gap-1 rounded-lg bg-raised px-3 py-1.5 font-medium text-ink hover:bg-control">
               <RefreshCw size={12} /> Quét & Tổng hợp
@@ -692,7 +737,7 @@ export function EnterpriseTeamPanel() {
           <div className="space-y-1.5">
             {reminders.map((r) => (
               <div key={r.id} className="rounded-lg border border-hairline/40 bg-card px-3 py-2 text-xs text-ink-secondary">
-                <strong className="text-ink">{r.title}</strong> · Lịch: <code>{r.schedule}</code> · Zone: {r.targetZone}
+                <strong className="text-ink">{r.title}</strong> · Lịch: <code>{r.schedule}</code> · Zone: {r.targetZone} · Giờ làm việc: {r.workStartHour ?? 8}:00–{r.workEndHour ?? 20}:00 ({r.ianaTimezone ?? "Asia/Ho_Chi_Minh"})
               </div>
             ))}
           </div>

@@ -1,0 +1,92 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { EnterpriseMemoryIndex } from "./enterprise-memory-index.ts";
+import type { EnterpriseBrainState } from "./enterprise-brain.ts";
+
+describe("Enterprise Stage 5: 3-Tier SQLite FTS5 Memory & Safe Document Upload", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  it("backfills enterprise-brain.json, supports unaccented Vietnamese FTS5 search, and enforces ABAC zone/tier isolation", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-mem-"));
+    dirs.push(dir);
+    const idx = new EnterpriseMemoryIndex(dir);
+
+    const brain: EnterpriseBrainState = {
+      decisions: {
+        d1: {
+          id: "d1",
+          title: "Chính sách Khuyến mãi Tháng 12",
+          summary: "Giảm tối đa 15% cho khách hàng doanh nghiệp.",
+          scopeZone: "sales",
+          status: "approved",
+          effectiveFrom: "2026-12-01",
+          proposedBy: "ceo",
+          createdAt: Date.now(),
+        },
+        d2: {
+          id: "d2",
+          title: "Bảng lương Nội bộ HR",
+          summary: "Khuyến mãi thưởng Tết nhân sự cấp cao.",
+          scopeZone: "hr",
+          status: "approved",
+          effectiveFrom: "2026-12-01",
+          proposedBy: "hr",
+          createdAt: Date.now(),
+        },
+      },
+      knowledge: {},
+      handovers: {},
+      updatedAt: Date.now(),
+    };
+
+    const count = idx.backfillFromBrain(brain);
+    expect(count).toBe(2);
+
+    // Search unaccented Vietnamese ("khuyen mai") from zone "sales"
+    const salesHits = idx.searchRelevantMemory("khuyen mai", "sales", "internal", 6);
+    expect(salesHits.some((h) => h.docId === "dec:d1")).toBe(true);
+    // ABAC must block HR decision from leaking to Sales
+    expect(salesHits.some((h) => h.docId === "dec:d2")).toBe(false);
+  });
+
+  it("prunes expired L1 episodic memories by TTL", () => {
+    const idx = new EnterpriseMemoryIndex(":memory:");
+    idx.recordEpisodicMemory({ zone: "sales", botId: "b1", summary: "Old memory", ttlDays: 1 });
+    const future = Date.now() + 2 * 86_400_000;
+    expect(idx.pruneExpiredEpisodicMemories(future)).toBe(1);
+    expect(idx.listEpisodicMemories("sales")).toHaveLength(0);
+  });
+
+  it("rejects >10MB files and .exe disguised as .pdf, while indexing valid .md and .pdf", () => {
+    const idx = new EnterpriseMemoryIndex(":memory:");
+    const fakePdfWithMz = Buffer.concat([Buffer.from([0x4d, 0x5a, 0x90, 0x00]), Buffer.from("fake exe")]);
+    expect(() =>
+      idx.ingestUploadedDocument({ filename: "malware.pdf", buffer: fakePdfWithMz, zone: "all" }),
+    ).toThrow("executable_binary_forbidden");
+
+    const badMagicPdf = Buffer.from("NOT_A_PDF_HEADER");
+    expect(() =>
+      idx.ingestUploadedDocument({ filename: "bad.pdf", buffer: badMagicPdf, zone: "all" }),
+    ).toThrow("invalid_magic_bytes_for_pdf");
+
+    const hugeBuf = Buffer.alloc(10 * 1024 * 1024 + 5, 0x41);
+    expect(() =>
+      idx.ingestUploadedDocument({ filename: "huge.txt", buffer: hugeBuf, zone: "all" }),
+    ).toThrow("file_too_large_max_10mb");
+
+    const mdRes = idx.ingestUploadedDocument({
+      filename: "quy-trinh-cskh.md",
+      buffer: Buffer.from("# Quy trình CSKH\nPhản hồi khách hàng trong 5 phút.", "utf8"),
+      zone: "cskh",
+      preloadMode: "preload",
+    });
+    expect(mdRes.charsIndexed).toBeGreaterThan(10);
+    const hits = idx.searchRelevantMemory("phan hoi", "cskh", "internal", 5);
+    expect(hits.some((h) => h.docId === mdRes.docId)).toBe(true);
+  });
+});

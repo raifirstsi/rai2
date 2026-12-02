@@ -66,6 +66,10 @@ export function EnterpriseBrainPanel() {
   const [brain, setBrain] = useState<BrainState | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [ftsQuery, setFtsQuery] = useState("");
+  const [ftsHits, setFtsHits] = useState<Array<{ docId: string; kind: string; title: string; snippet: string; zone: string; preloadMode: string }>>([]);
+  const [docZone, setDocZone] = useState("all");
+  const [docPreload, setDocPreload] = useState<"preload" | "on_demand">("on_demand");
   const [err, setErr] = useState<string | null>(null);
 
   // Decision form
@@ -225,6 +229,63 @@ export function EnterpriseBrainPanel() {
   const pendingDecisions = Object.values(brain?.decisions ?? {}).filter((d) => d.status === "proposed").length;
   const pendingKnowledge = Object.values(brain?.knowledge ?? {}).filter((k) => k.status === "proposed").length;
 
+  const handleSearchFts = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setErr(null);
+    try {
+      const resp = await fetch(`/api/enterprise/memory/search?q=${encodeURIComponent(ftsQuery)}&zone=${encodeURIComponent(docZone)}`);
+      const data = (await resp.json()) as { hits?: typeof ftsHits; error?: string };
+      if (!resp.ok) {
+        setErr(data.error || "Không thể tra cứu bộ nhớ FTS5.");
+        return;
+      }
+      setFtsHits(data.hits ?? []);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUploadDoc = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setErr("Tệp vượt quá giới hạn tối đa 10 MB.");
+      return;
+    }
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 8192) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      }
+      const contentBase64 = btoa(bin);
+      const resp = await fetch("/api/enterprise/memory/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          filename: file.name,
+          contentBase64,
+          zone: docZone,
+          preloadMode: docPreload,
+        }),
+      });
+      const data = (await resp.json()) as { document?: { title: string; charsIndexed: number }; error?: string };
+      if (!resp.ok) {
+        setErr(data.error || "Upload tài liệu thất bại.");
+        return;
+      }
+      setMsg(`Đã nạp tài liệu "${data.document?.title}" (${data.document?.charsIndexed ?? 0} ký tự) vào Bộ nhớ FTS5.`);
+    } finally {
+      setBusy(false);
+      e.target.value = "";
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2">
@@ -255,6 +316,35 @@ export function EnterpriseBrainPanel() {
 
       {msg && <div className="rounded-lg bg-emerald-500/10 px-3 py-2 text-xs text-emerald-600 dark:text-emerald-400">{msg}</div>}
       {err && <div className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">{err}</div>}
+
+      <div className="rounded-xl border border-hairline/40 bg-card p-3 text-xs space-y-2">
+        <div className="font-medium text-ink">Bộ nhớ 3 Tầng (SQLite FTS5) & Upload Tài liệu (.pdf, .docx, .md, .txt ≤ 10MB)</div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input value={docZone} onChange={(e) => setDocZone(e.target.value)} placeholder="Zone (all / sales...)" className="w-36 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+          <select value={docPreload} onChange={(e) => setDocPreload(e.target.value as "preload" | "on_demand")} className="rounded-lg border border-hairline/40 bg-inset px-2 py-1.5 text-ink">
+            <option value="on_demand">On-demand (Tiết kiệm token)</option>
+            <option value="preload">Preload (Luôn nạp sẵn)</option>
+          </select>
+          <label className="cursor-pointer rounded-lg bg-accent px-3 py-1.5 font-medium text-white hover:brightness-110">
+            + Tải lên Tài liệu
+            <input type="file" accept=".pdf,.docx,.md,.txt,.csv" onChange={(e) => void handleUploadDoc(e)} className="hidden" />
+          </label>
+          <form onSubmit={(e) => void handleSearchFts(e)} className="flex flex-1 min-w-[220px] gap-1.5">
+            <input value={ftsQuery} onChange={(e) => setFtsQuery(e.target.value)} placeholder="Tìm tiếng Việt (có/không dấu)..." className="flex-1 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+            <button type="submit" disabled={busy} className="rounded-lg bg-raised px-3 py-1.5 font-medium text-ink hover:bg-control">Tra cứu FTS5</button>
+          </form>
+        </div>
+        {ftsHits.length > 0 && (
+          <div className="space-y-1 pt-1 border-t border-hairline/30">
+            {ftsHits.map((h) => (
+              <div key={h.docId} className="rounded bg-raised p-2 text-[11px]">
+                <div className="font-semibold text-ink">[{h.kind}] {h.title} · Zone: {h.zone} · {h.preloadMode}</div>
+                <div className="text-ink-secondary">{h.snippet}</div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {subTab === "decisions" && (
         <div className="space-y-4">

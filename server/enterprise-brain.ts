@@ -37,6 +37,7 @@ export interface OrgKnowledgeEntry {
   deprecatedAt?: number;
   sourceRef?: string;
   usageCount: number;
+  preloadMode?: "preload" | "on_demand";
   createdAt: number;
   updatedAt: number;
 }
