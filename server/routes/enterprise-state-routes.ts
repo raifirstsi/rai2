@@ -7,6 +7,17 @@ import { getWorkspaceAuditLedger } from "../agent/merkle-audit.ts";
 import { getEvalsRunner, type BotSampleInteraction } from "../evals-runner.ts";
 import { getPromotionGate } from "../promotion-gate.ts";
 import { getPulseScheduler } from "../pulse-scheduler.ts";
+import { getEnterpriseGovernanceStore, ROLE_DEFAULT_MAX_TIER, type DataClassificationTier, type EmployeeRole } from "../enterprise-governance.ts";
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { scanAndRedactText, scanPromptInjection } from "../enterprise-dlp.ts";
+import { getEnterpriseToolsManager, type EnterpriseToolMethod } from "../enterprise-tools.ts";
+import { getEnterpriseMemoryIndex, type MemoryPreloadMode } from "../enterprise-memory-index.ts";
+import { listExecutionTraces, getExecutionTelemetrySummary, recordExecutionTrace } from "../enterprise-governance.ts";
+import { enqueueInLane, getSchedulerLaneStats } from "../enterprise-scheduler-lanes.ts";
+import { getEnterpriseBrainStore, matchesZone, type KnowledgeKind, type PromotionStatus } from "../enterprise-brain.ts";
+import { getEnterpriseTeamOrchestrator, type DagWorkflowStep, type WorkItemStatus, type WorkPriority } from "../enterprise-team.ts";
+import { getEnterpriseOmnichannelGateway, type ChannelPlatform } from "../enterprise-omnichannel.ts";
+import { getEnterpriseSovereigntyManager } from "../enterprise-sovereignty.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 function isSafeWebhookUrl(raw: string): URL | null {
@@ -46,11 +57,77 @@ export interface EnterpriseStateRouteDeps {
   getBotInteractions?: (botId: string) => { botName: string; interactions: BotSampleInteraction[]; systemPrompt?: string };
   getEnterpriseStats?: () => { enterpriseBotsCount: number; totalBotsCount: number };
   resolveOpenAiKey?: () => { apiKey?: string; baseUrl?: string } | null;
+  provisionPersonalBot?: (input: { email: string; name: string; zone?: string; botName: string; namespace: string }) => { id: string; name: string } | null;
+  offboardPersonalBot?: (botId: string) => void;
+  reactivatePersonalBot?: (botId: string, email: string) => void;
+  runOmnichannelBotTurn?: (opts: {
+    botId: string;
+    platform: string;
+    channelGroupId: string;
+    senderEmail?: string;
+    senderName: string;
+    text: string;
+    effectiveTier: string;
+  }) => Promise<string | null>;
   fetchImpl?: typeof fetch;
 }
 
+const apiRateBuckets = new Map<string, { tokens: number; lastRefill: number }>();
+const webhookIngestReplay = new Set<string>();
+
+function consumeApiRateToken(bucketKey: string, capacity = 120, refillPerSec = 2): boolean {
+  const now = Date.now();
+  if (apiRateBuckets.size > 4000) {
+    let removed = 0;
+    for (const k of apiRateBuckets.keys()) {
+      apiRateBuckets.delete(k);
+      if (++removed >= 500) break;
+    }
+  }
+  const cur = apiRateBuckets.get(bucketKey) ?? { tokens: capacity, lastRefill: now };
+  const elapsedSec = Math.max(0, (now - cur.lastRefill) / 1000);
+  const tokens = Math.min(capacity, cur.tokens + elapsedSec * refillPerSec);
+  if (tokens < 1) {
+    apiRateBuckets.set(bucketKey, { tokens, lastRefill: now });
+    return false;
+  }
+  apiRateBuckets.set(bucketKey, { tokens: tokens - 1, lastRefill: now });
+  return true;
+}
+
 export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): RouteHandler {
-  return async ({ req, res, path, method, url, auth, json, readBody }) => {
+  return async ({ req, res, path, method, url, auth, json, readBody: rawReadBody }) => {
+    const readBody: typeof rawReadBody = async (r, ...args) => {
+      const parsed = await (rawReadBody as (...a: unknown[]) => Promise<unknown>)(r, ...args);
+      const capBodyBytes = path === "/api/enterprise/memory/upload" ? 14_680_064 : 1_048_576;
+      if (parsed && Buffer.byteLength(JSON.stringify(parsed), "utf8") > capBodyBytes) {
+        throw new Error("payload_too_large_max_1mb");
+      }
+      return parsed as Awaited<ReturnType<typeof rawReadBody>>;
+    };
+    if (path.startsWith("/api/enterprise/") || path.startsWith("/api/webhooks/")) {
+      const reqHeaders = req?.headers ?? {};
+      const contentLen = Number(reqHeaders["content-length"] ?? 0);
+      const capBytes = path === "/api/enterprise/memory/upload" ? 14_680_064 : 1_048_576;
+      if (Number.isFinite(contentLen) && contentLen > capBytes) {
+        return json(res, 413, { error: "payload_too_large_max_1mb" });
+      }
+      const remoteAddr = String(req?.socket?.remoteAddress ?? "unknown").trim();
+      const isTrustedLocalProxy = remoteAddr === "127.0.0.1" || remoteAddr === "::1" || remoteAddr === "::ffff:127.0.0.1";
+      const xffParts = String(reqHeaders["x-forwarded-for"] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      const clientIp = isTrustedLocalProxy && xffParts.length > 0 ? xffParts[xffParts.length - 1]! : remoteAddr;
+      const userKey = auth?.kind === "session" ? auth.session.email : clientIp;
+      if (!consumeApiRateToken(`ip:${clientIp}`) || !consumeApiRateToken(`usr:${userKey}`)) {
+        return json(res, 429, { error: "rate_limit_exceeded" });
+      }
+    }
+    if (method === "GET" && (path === "/healthz" || path === "/api/enterprise/healthz")) {
+      return json(res, 200, { ok: true, status: "alive", ts: Date.now() });
+    }
+    if (method === "GET" && (path === "/readyz" || path === "/api/enterprise/readyz")) {
+      return json(res, 200, { ok: true, status: "ready", lanes: getSchedulerLaneStats(), ts: Date.now() });
+    }
+
     // 0. GET /api/custom/license-status - Inspect active Custom On-Premise Ed25519 license metadata
     if (method === "GET" && path === "/api/custom/license-status") {
       if (!auth?.scopes.includes("admin")) {
@@ -92,6 +169,219 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         allowedDomain: verified.payload?.allowedDomain,
         enterpriseAccess: snap.enterpriseAccess,
       });
+    }
+
+    if (method === "POST" && path === "/api/webhooks/telegram-enterprise") {
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as {
+        update_id?: number;
+        message?: {
+          message_id?: number;
+          text?: string;
+          chat?: { id?: number | string };
+          from?: { id?: number | string; username?: string; first_name?: string };
+          message_thread_id?: number;
+          reply_to_message?: { message_id?: number; from?: { is_bot?: boolean } };
+        };
+      };
+      const chatId = body.message?.chat?.id !== undefined ? String(body.message.chat.id) : "";
+      const fromId = body.message?.from?.id !== undefined ? String(body.message.from.id) : "";
+      const text = body.message?.text ?? "";
+      if (!chatId || !fromId || !text.trim()) {
+        return json(res, 200, { ok: true, ignored: true });
+      }
+      const gw = getEnterpriseOmnichannelGateway();
+      if (!gw.checkWebhookRateLimit(`tg:${chatId}`, 90)) {
+        return json(res, 429, { error: "rate_limit_exceeded" });
+      }
+      const topicId = body.message?.message_thread_id !== undefined ? String(body.message.message_thread_id) : undefined;
+      const headerSecret = String(req.headers["x-telegram-bot-api-secret-token"] ?? "");
+      const secCheck = gw.verifyTelegramWebhookSecret(chatId, headerSecret, topicId);
+      if (!secCheck.ok) {
+        return json(res, 403, { error: "invalid_telegram_webhook_secret" });
+      }
+      const updateKey = body.update_id !== undefined ? `tg:${chatId}:${body.update_id}` : undefined;
+      if (!gw.claimWebhookUpdateOnce(updateKey)) {
+        return json(res, 200, { ok: true, duplicate: true });
+      }
+      const msgId = body.message?.message_id !== undefined ? String(body.message.message_id) : undefined;
+      const isReplyToBot = Boolean(body.message?.reply_to_message?.from?.is_bot);
+      const resMsg = gw.processInboundMessage({
+        platform: "telegram",
+        channelGroupId: chatId,
+        topicId,
+        isReplyToBot,
+        externalUserId: fromId,
+        externalDisplayName: body.message?.from?.first_name || body.message?.from?.username || fromId,
+        messageText: text,
+        replyToExternalId: msgId,
+      });
+      let finalReply = resMsg.outboundReply;
+      if (resMsg.allowed && resMsg.reason !== "identity_bound" && deps?.runOmnichannelBotTurn) {
+        const startedAt = Date.now();
+        const chCfg = gw.findChannelConfig("telegram", chatId, topicId);
+        const botId = chCfg?.botId || "enterprise-group-bot";
+        const policy = getEnterpriseGovernanceStore().getBotRuntimePolicy(botId);
+        const epoch = gw.getSessionEpoch("telegram", chatId, topicId);
+        const sessionChannelId = `${chatId}${topicId ? ":" + topicId : ""}${epoch > 0 ? ":e" + epoch : ""}`;
+        try {
+          const aiReply = await enqueueInLane("realtime_chat", () =>
+            deps.runOmnichannelBotTurn!({
+              botId,
+              platform: "telegram",
+              channelGroupId: sessionChannelId,
+              senderEmail: resMsg.senderEmail,
+              senderName: body.message?.from?.first_name || body.message?.from?.username || fromId,
+              text: resMsg.sanitizedInboundText,
+              effectiveTier: resMsg.effectiveTier,
+            }),
+          );
+          recordExecutionTrace({
+            sessionId: `tg:${sessionChannelId}`,
+            userId: resMsg.senderEmail || fromId,
+            botId,
+            modelProvider: "omnichannel-runtime",
+            reasoningEffort: policy.reasoningEffort ?? "medium",
+            stages: ["Context", "Prompt/Policy", "Think", "Outbound DLP"],
+            tokenCount: Math.ceil((resMsg.sanitizedInboundText.length + (aiReply?.length ?? 0)) / 4),
+            durationMs: Date.now() - startedAt,
+            toolsInvoked: [],
+          });
+          if (aiReply && aiReply.trim()) {
+            const gov = getEnterpriseGovernanceStore().getState();
+            const outDlp = scanAndRedactText(aiReply.trim(), {
+              dlpEnabled: gov.constitution.dlpEnabled,
+              censorshipEnabled: gov.constitution.censorshipEnabled,
+              forbiddenTopics: gov.constitution.forbiddenTopics,
+              blockOnForbiddenTopic: false,
+              auditActor: chCfg?.botName || "telegram-bot",
+              auditAction: "enterprise.omnichannel_outbound_dlp",
+            });
+            finalReply = outDlp.sanitizedText;
+            resMsg.outboundReply = finalReply;
+          }
+        } catch (err) {
+          recordExecutionTrace({
+            sessionId: `tg:${sessionChannelId}`,
+            userId: resMsg.senderEmail || fromId,
+            botId,
+            modelProvider: "omnichannel-runtime",
+            reasoningEffort: policy.reasoningEffort ?? "medium",
+            stages: ["Context", "Prompt/Policy", "Think"],
+            tokenCount: 0,
+            durationMs: Date.now() - startedAt,
+            toolsInvoked: [],
+            blockedReason: err instanceof Error ? err.message : "runtime_error",
+          });
+        }
+      }
+      if (secCheck.telegramBotToken && finalReply) {
+        void gw.dispatchTelegramReply(secCheck.telegramBotToken, chatId, finalReply, msgId, topicId);
+      }
+      return json(res, 200, { ok: true, result: resMsg });
+    }
+
+    if (method === "POST" && path === "/api/webhooks/zalo-enterprise") {
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as {
+        updateId?: string | number;
+        messageId?: string;
+        groupId?: string;
+        fromId?: string;
+        fromName?: string;
+        text?: string;
+        workspaceId?: string;
+      };
+      const groupId = body.groupId !== undefined ? String(body.groupId).trim() : "";
+      const fromId = body.fromId !== undefined ? String(body.fromId).trim() : "";
+      const text = body.text ?? "";
+      if (!groupId || !fromId || !text.trim()) {
+        return json(res, 200, { ok: true, ignored: true });
+      }
+      const gw = getEnterpriseOmnichannelGateway();
+      if (!gw.checkWebhookRateLimit(`zalo:${groupId}`, 90)) {
+        return json(res, 429, { error: "rate_limit_exceeded" });
+      }
+      const headerSecret = String(req.headers["x-zalo-webhook-secret"] ?? req.headers["x-webhook-secret"] ?? "");
+      const secCheck = gw.verifyZaloWebhookSecret(groupId, headerSecret);
+      if (!secCheck.ok) {
+        return json(res, 403, { error: "invalid_zalo_webhook_secret" });
+      }
+      const updateKey = body.updateId !== undefined ? `zalo:${groupId}:${body.updateId}` : undefined;
+      if (!gw.claimWebhookUpdateOnce(updateKey)) {
+        return json(res, 200, { ok: true, duplicate: true });
+      }
+      const resMsg = gw.processInboundMessage({
+        platform: "zalo",
+        channelGroupId: groupId,
+        externalUserId: fromId,
+        externalDisplayName: body.fromName || fromId,
+        messageText: text,
+        replyToExternalId: body.messageId,
+      });
+      let finalReply = resMsg.outboundReply;
+      if (resMsg.allowed && resMsg.reason !== "identity_bound" && deps?.runOmnichannelBotTurn) {
+        const startedAt = Date.now();
+        const chCfg = gw.findChannelConfig("zalo", groupId);
+        const botId = chCfg?.botId || "enterprise-group-bot";
+        const policy = getEnterpriseGovernanceStore().getBotRuntimePolicy(botId);
+        const epoch = gw.getSessionEpoch("zalo", groupId);
+        const sessionChannelId = `${groupId}${epoch > 0 ? ":e" + epoch : ""}`;
+        try {
+          const aiReply = await enqueueInLane("realtime_chat", () =>
+            deps.runOmnichannelBotTurn!({
+              botId,
+              platform: "zalo",
+              channelGroupId: sessionChannelId,
+              senderEmail: resMsg.senderEmail,
+              senderName: body.fromName || fromId,
+              text: resMsg.sanitizedInboundText,
+              effectiveTier: resMsg.effectiveTier,
+            }),
+          );
+          recordExecutionTrace({
+            sessionId: `zalo:${sessionChannelId}`,
+            userId: resMsg.senderEmail || fromId,
+            botId,
+            modelProvider: "omnichannel-runtime",
+            reasoningEffort: policy.reasoningEffort ?? "medium",
+            stages: ["Context", "Prompt/Policy", "Think", "Outbound DLP"],
+            tokenCount: Math.ceil((resMsg.sanitizedInboundText.length + (aiReply?.length ?? 0)) / 4),
+            durationMs: Date.now() - startedAt,
+            toolsInvoked: [],
+          });
+          if (aiReply && aiReply.trim()) {
+            const gov = getEnterpriseGovernanceStore().getState();
+            const outDlp = scanAndRedactText(aiReply.trim(), {
+              dlpEnabled: gov.constitution.dlpEnabled,
+              censorshipEnabled: gov.constitution.censorshipEnabled,
+              forbiddenTopics: gov.constitution.forbiddenTopics,
+              blockOnForbiddenTopic: false,
+              auditActor: chCfg?.botName || "zalo-bot",
+              auditAction: "enterprise.omnichannel_outbound_dlp",
+            });
+            finalReply = outDlp.sanitizedText;
+            resMsg.outboundReply = finalReply;
+          }
+        } catch (err) {
+          recordExecutionTrace({
+            sessionId: `zalo:${sessionChannelId}`,
+            userId: resMsg.senderEmail || fromId,
+            botId,
+            modelProvider: "omnichannel-runtime",
+            reasoningEffort: policy.reasoningEffort ?? "medium",
+            stages: ["Context", "Prompt/Policy", "Think"],
+            tokenCount: 0,
+            durationMs: Date.now() - startedAt,
+            toolsInvoked: [],
+            blockedReason: err instanceof Error ? err.message : "runtime_error",
+          });
+        }
+      }
+      if (finalReply) {
+        void gw.dispatchZaloReply(body.workspaceId || "default", groupId, finalReply);
+      }
+      return json(res, 200, { ok: true, result: resMsg });
     }
 
     if (!path.startsWith("/api/enterprise/")) return PASS;
@@ -442,6 +732,1247 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         // Non-fatal
       }
       return json(res, 200, { success: true, state: next, evalResult, promotionResult });
+    }
+
+    const rejectOffboardedSession = (): boolean => {
+      if (auth?.kind !== "session" || !auth.session.email) return false;
+      const email = auth.session.email.trim().toLowerCase();
+      const emp = getEnterpriseGovernanceStore().getState().employees[email];
+      if (emp && emp.status === "offboarded") {
+        try {
+          getWorkspaceAuditLedger().append("default", email, "enterprise.offboarded_api_blocked", { path });
+        } catch {}
+        json(res, 403, { error: "employee_offboarded" });
+        return true;
+      }
+      return false;
+    };
+
+    // ── Phase 1: Enterprise Governance, ABAC, Provisioning, DLP & Audit Trail ──
+    if (method === "GET" && path === "/api/enterprise/governance") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const full = getEnterpriseGovernanceStore().getState();
+      if (auth.scopes.includes("admin")) {
+        return json(res, 200, { governance: full });
+      }
+      const actorEmail = (auth.kind === "session" ? auth.session.email : undefined)?.toLowerCase();
+      const selfEmp = actorEmail ? full.employees[actorEmail] : undefined;
+      return json(res, 200, {
+        governance: {
+          ...full,
+          employees: selfEmp && actorEmail ? { [actorEmail]: selfEmp } : {},
+        },
+      });
+    }
+
+    if (method === "PUT" && path === "/api/enterprise/governance") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as Record<string, unknown>;
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const next = getEnterpriseGovernanceStore().updateGovernance(
+        {
+          constitution: (body.constitution as Record<string, unknown> | undefined) as Parameters<ReturnType<typeof getEnterpriseGovernanceStore>["updateGovernance"]>[0]["constitution"],
+          zoneDataTiers: body.zoneDataTiers as Record<string, DataClassificationTier> | undefined,
+          employeeUpdates: body.employeeUpdates as Parameters<ReturnType<typeof getEnterpriseGovernanceStore>["updateGovernance"]>[0]["employeeUpdates"],
+        },
+        actor,
+      );
+      return json(res, 200, { success: true, governance: next });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/employees/provision") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as {
+        employees?: Array<{
+          email: string;
+          name?: string;
+          role?: EmployeeRole;
+          zone?: string;
+          maxDataTier?: DataClassificationTier;
+          personalBotId?: string;
+          personalBotName?: string;
+        }>;
+        email?: string;
+        name?: string;
+        role?: EmployeeRole;
+        zone?: string;
+        maxDataTier?: DataClassificationTier;
+      };
+      const items = Array.isArray(body.employees)
+        ? body.employees.slice(0, 20)
+        : body.email
+          ? [{ email: body.email, name: body.name, role: body.role, zone: body.zone, maxDataTier: body.maxDataTier }]
+          : [];
+      if (items.length === 0) {
+        return json(res, 400, { error: "email or employees[] is required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      if (body.email?.trim().toLowerCase() === actor.trim().toLowerCase()) {
+        return json(res, 400, { error: "self_offboard_forbidden" });
+      }
+      const storeGov = getEnterpriseGovernanceStore();
+      const provisioned = items
+        .filter((item) => typeof item.email === "string" && item.email.includes("@"))
+        .map((item) => {
+          const role: EmployeeRole = item.role && item.role in ROLE_DEFAULT_MAX_TIER ? item.role : "member";
+          const empName = item.name || item.email.split("@")[0]!;
+          const desiredBotName = item.personalBotName || `Trợ lý ${empName}`;
+          const existing = storeGov.getState().employees[item.email.trim().toLowerCase()];
+          let botId = item.personalBotId ?? existing?.personalBotId;
+          let botName = existing?.personalBotName ?? desiredBotName;
+          if (botId && existing?.status === "offboarded" && deps?.reactivatePersonalBot) {
+            deps.reactivatePersonalBot(botId, item.email.trim().toLowerCase());
+          }
+          if (!botId && deps?.provisionPersonalBot) {
+            const created = deps.provisionPersonalBot({
+              email: item.email.trim().toLowerCase(),
+              name: empName,
+              zone: item.zone,
+              botName: desiredBotName,
+              namespace: `work-context/${item.email.trim().toLowerCase()}`,
+            });
+            if (created) {
+              botId = created.id;
+              botName = created.name;
+            }
+          }
+          return storeGov.upsertEmployee(
+            {
+              email: item.email,
+              name: empName,
+              role,
+              zone: item.zone,
+              maxDataTier: item.maxDataTier ?? ROLE_DEFAULT_MAX_TIER[role],
+              personalBotId: botId,
+              personalBotName: botName,
+            },
+            actor,
+          );
+        });
+      return json(res, 200, { success: true, provisioned, governance: storeGov.getState() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/employees/offboard") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { email?: string; successorEmail?: string; workSummary?: string };
+      if (!body.email || !body.email.includes("@")) {
+        return json(res, 400, { error: "valid email is required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const storeGov = getEnterpriseGovernanceStore();
+      const offboarded = storeGov.offboardEmployee(body.email, actor);
+      if (!offboarded) return json(res, 404, { error: "employee not found" });
+      if (offboarded.personalBotId && deps?.offboardPersonalBot) {
+        deps.offboardPersonalBot(offboarded.personalBotId);
+      }
+      const handover = getEnterpriseBrainStore().recordOffboardingHandover(
+        {
+          departedEmail: offboarded.email,
+          departedName: offboarded.name,
+          zone: offboarded.zone || "all",
+          successorEmail: body.successorEmail,
+          workSummary: body.workSummary || "",
+          preservedWorkNamespace: offboarded.namespaces.workContext,
+          purgedPrivateNamespace: offboarded.namespaces.privatePersonal,
+        },
+        actor,
+      );
+      getEnterpriseOmnichannelGateway().revokeBindingsForEmployee(offboarded.email, actor);
+      const teamOrch = getEnterpriseTeamOrchestrator();
+      for (const t of Object.values(teamOrch.getState().workItems)) {
+        if (
+          t.status !== "completed" &&
+          t.status !== "approved" &&
+          ((offboarded.personalBotId && t.assignedBotId === offboarded.personalBotId) ||
+            t.createdBy.toLowerCase() === offboarded.email.toLowerCase())
+        ) {
+          teamOrch.createEscalation(
+            {
+              kind: "blocker",
+              title: `Cần bàn giao việc của nhân sự nghỉ việc: ${t.title}`,
+              summaryLines: [
+                `Nhân sự ${offboarded.name} (${offboarded.email}) vừa bị thu hồi quyền.`,
+                `Đầu việc đang ở trạng thái ${t.status} (${t.progressPct}%).`,
+                "Cần Trưởng phòng chỉ định nhân sự / AI kế nhiệm.",
+              ],
+              zone: t.zone,
+              relatedTaskId: t.id,
+              assignedToEmail: body.successorEmail,
+            },
+            actor,
+          );
+        }
+      }
+      return json(res, 200, { success: true, employee: offboarded, handover, governance: storeGov.getState() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/dlp/test") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const body = (await readBody(req)) as { text?: string; blockOnForbiddenTopic?: boolean };
+      const gov = getEnterpriseGovernanceStore().getState();
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const result = scanAndRedactText(String(body.text ?? "").slice(0, 50_000), {
+        dlpEnabled: gov.constitution.dlpEnabled,
+        censorshipEnabled: gov.constitution.censorshipEnabled,
+        forbiddenTopics: gov.constitution.forbiddenTopics,
+        blockOnForbiddenTopic: body.blockOnForbiddenTopic === true,
+        auditActor: actor,
+        auditAction: "enterprise.dlp_policy_test",
+      });
+      return json(res, 200, { result });
+    }
+
+    if (method === "GET" && path === "/api/enterprise/audit-trail") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const actor = url.searchParams.get("actor") ?? undefined;
+      const action = url.searchParams.get("action") ?? undefined;
+      const q = url.searchParams.get("q") ?? undefined;
+      const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get("limit") ?? "50", 10) || 50));
+      const trail = getEnterpriseGovernanceStore().queryAuditTrail({ actor, action, q, limit });
+      return json(res, 200, trail);
+    }
+
+    // ── Phase 2: Org Decision Ledger, Knowledge Flywheel, Handover & Onboarding Brief ──
+    if (method === "GET" && path === "/api/enterprise/brain") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const isAdmin = auth.scopes.includes("admin");
+      const actorEmail = (auth.kind === "session" ? auth.session.email : undefined)?.toLowerCase();
+      const emp = actorEmail ? getEnterpriseGovernanceStore().getState().employees[actorEmail] : undefined;
+      const brain = getEnterpriseBrainStore().getScopedState({
+        isAdmin,
+        employeeZone: emp?.zone,
+        employeeEmail: actorEmail,
+      });
+      return json(res, 200, { brain });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/decisions/propose") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { title?: string; summary?: string; scopeZone?: string; effectiveFrom?: string; autoApprove?: boolean };
+      if (!body.title?.trim() || !body.summary?.trim()) {
+        return json(res, 400, { error: "title and summary are required" });
+      }
+      if (rejectOffboardedSession()) return;
+      const isAdmin = auth.scopes.includes("admin");
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || (isAdmin ? "admin" : "employee");
+      const emp = auth.kind === "session" && auth.session.email ? getEnterpriseGovernanceStore().getState().employees[auth.session.email.toLowerCase()] : undefined;
+      if (!isAdmin && body.scopeZone && body.scopeZone.trim().toLowerCase() !== "all") {
+        if (emp?.zone && emp.zone.trim().toLowerCase() !== body.scopeZone.trim().toLowerCase()) {
+          return json(res, 403, { error: "cross_zone_propose_denied" });
+        }
+      }
+      const canAuto = Boolean(body.autoApprove && isAdmin);
+      const rec = getEnterpriseBrainStore().proposeDecision(
+        { title: body.title, summary: body.summary, scopeZone: body.scopeZone, effectiveFrom: body.effectiveFrom, autoApprove: canAuto },
+        actor,
+      );
+      const brain = getEnterpriseBrainStore().getScopedState({ isAdmin, employeeZone: emp?.zone, employeeEmail: actor.toLowerCase() });
+      return json(res, 200, { success: true, decision: rec, brain });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/decisions/review") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { id?: string; status?: PromotionStatus };
+      if (!body.id || !body.status || !["proposed", "approved", "deprecated"].includes(body.status)) {
+        return json(res, 400, { error: "valid id and status are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const updated = getEnterpriseBrainStore().reviewDecision(body.id, body.status, actor);
+      if (!updated) return json(res, 404, { error: "decision not found" });
+      return json(res, 200, { success: true, decision: updated, brain: getEnterpriseBrainStore().getState() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/knowledge/propose") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { kind?: KnowledgeKind; title?: string; content?: string; scopeZone?: string; autoApprove?: boolean; preloadMode?: "preload" | "on_demand" };
+      if (!body.title?.trim() || !body.content?.trim()) {
+        return json(res, 400, { error: "title and content are required" });
+      }
+      if (rejectOffboardedSession()) return;
+      const isAdmin = auth.scopes.includes("admin");
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || (isAdmin ? "admin" : "employee");
+      const emp = auth.kind === "session" && auth.session.email ? getEnterpriseGovernanceStore().getState().employees[auth.session.email.toLowerCase()] : undefined;
+      if (!isAdmin && body.scopeZone && body.scopeZone.trim().toLowerCase() !== "all") {
+        if (emp?.zone && emp.zone.trim().toLowerCase() !== body.scopeZone.trim().toLowerCase()) {
+          return json(res, 403, { error: "cross_zone_propose_denied" });
+        }
+      }
+      const canAuto = Boolean(body.autoApprove && isAdmin);
+      const entry = getEnterpriseBrainStore().proposeKnowledge(
+        { kind: body.kind, title: body.title, content: body.content, scopeZone: body.scopeZone, autoApprove: canAuto },
+        actor,
+      );
+      const brain = getEnterpriseBrainStore().getScopedState({ isAdmin, employeeZone: emp?.zone, employeeEmail: actor.toLowerCase() });
+      return json(res, 200, { success: true, entry, brain });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/knowledge/preload") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { id?: string; preloadMode?: "preload" | "on_demand" };
+      if (!body.id || (body.preloadMode !== "preload" && body.preloadMode !== "on_demand")) {
+        return json(res, 400, { error: "valid id and preloadMode are required" });
+      }
+      const updated = getEnterpriseBrainStore().setKnowledgePreloadMode(body.id, body.preloadMode);
+      if (!updated) return json(res, 404, { error: "knowledge entry not found" });
+      try { getEnterpriseMemoryIndex().setSemanticPreloadMode(body.id, body.preloadMode); } catch {}
+      return json(res, 200, { success: true, entry: updated, brain: getEnterpriseBrainStore().getState() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/knowledge/review") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { id?: string; status?: PromotionStatus };
+      if (!body.id || !body.status || !["proposed", "approved", "deprecated"].includes(body.status)) {
+        return json(res, 400, { error: "valid id and status are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const updated = getEnterpriseBrainStore().reviewKnowledge(body.id, body.status, actor);
+      if (!updated) return json(res, 404, { error: "knowledge entry not found" });
+      return json(res, 200, { success: true, entry: updated, brain: getEnterpriseBrainStore().getState() });
+    }
+
+    if (method === "GET" && path === "/api/enterprise/onboarding-brief") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const isAdmin = auth.scopes.includes("admin");
+      const actorEmail = (auth.kind === "session" ? auth.session.email : undefined)?.toLowerCase();
+      const emp = actorEmail ? getEnterpriseGovernanceStore().getState().employees[actorEmail] : undefined;
+      const requestedZone = url.searchParams.get("zone") ?? undefined;
+      const zone = isAdmin ? requestedZone : (emp?.zone || "all");
+      const employeeEmail = url.searchParams.get("email") ?? undefined;
+      const brief = getEnterpriseBrainStore().buildOnboardingBrief({ zone, employeeEmail });
+      return json(res, 200, { brief });
+    }
+
+    if (method === "GET" && path === "/api/enterprise/export") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        exportedBy: actor,
+        governance: getEnterpriseGovernanceStore().getState(),
+        brain: getEnterpriseBrainStore().getState(),
+        team: getEnterpriseTeamOrchestrator().getState(),
+        omnichannel: getEnterpriseOmnichannelGateway().getStateMasked(),
+      };
+      getWorkspaceAuditLedger().append("default", actor, "enterprise.data_exported", {
+        employees: Object.keys(payload.governance.employees).length,
+        decisions: Object.keys(payload.brain.decisions).length,
+        knowledge: Object.keys(payload.brain.knowledge).length,
+        handovers: Object.keys(payload.brain.handovers).length,
+      });
+      return json(res, 200, payload);
+    }
+
+    // â”€â”€ Phase 3: Hierarchical Team Orchestration, DAG Workflows & Proactive Escalations â”€â”€
+    const getTeamActor = () => {
+      const isAdmin = Boolean(auth?.scopes.includes("admin"));
+      const actorEmail = (auth?.kind === "session" ? auth.session.email : undefined)?.toLowerCase();
+      const emp = actorEmail ? getEnterpriseGovernanceStore().getState().employees[actorEmail] : undefined;
+      const canApprove = isAdmin || emp?.role === "manager" || emp?.role === "owner";
+      const actor = actorEmail || (isAdmin ? "admin" : "employee");
+      return { isAdmin, actorEmail, emp, canApprove, actor };
+    };
+    const scopedTeam = (ctx: ReturnType<typeof getTeamActor>) =>
+      getEnterpriseTeamOrchestrator().getScopedState({
+        isAdmin: ctx.isAdmin,
+        employeeZone: ctx.emp?.zone,
+        employeeEmail: ctx.actorEmail,
+      });
+    const hasZoneAccess = (ctx: ReturnType<typeof getTeamActor>, targetZone?: string): boolean => {
+      if (ctx.isAdmin) return true;
+      if (!targetZone || targetZone.trim().toLowerCase() === "all") return true;
+      return matchesZone(targetZone, ctx.emp?.zone);
+    };
+
+    if (method === "GET" && path === "/api/enterprise/team") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const ctx = getTeamActor();
+      return json(res, 200, { team: scopedTeam(ctx) });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/team/tasks") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const ctx = getTeamActor();
+      const body = (await readBody(req)) as {
+        title?: string;
+        description?: string;
+        zone?: string;
+        priority?: WorkPriority;
+        assignedBotId?: string;
+        assignedBotName?: string;
+        leadBotId?: string;
+        parentTaskId?: string;
+        dependsOnTaskIds?: string[];
+        dueAt?: number;
+        subtasks?: Array<{ title: string; description?: string; assignedBotId: string; assignedBotName?: string }>;
+      };
+      const orch = getEnterpriseTeamOrchestrator();
+      if (body.parentTaskId && Array.isArray(body.subtasks) && body.subtasks.length > 0) {
+        const parent = orch.getState().workItems[body.parentTaskId];
+        if (!parent) return json(res, 404, { error: "parent task not found" });
+        if (!hasZoneAccess(ctx, parent.zone)) return json(res, 403, { error: "cross_zone_denied" });
+        const created = orch.delegateSubtasks(body.parentTaskId, body.subtasks, ctx.actor);
+        return json(res, 200, { success: true, subtasks: created, team: scopedTeam(ctx) });
+      }
+      if (!body.title?.trim() || !body.assignedBotId?.trim()) {
+        return json(res, 400, { error: "title and assignedBotId are required" });
+      }
+      if (!hasZoneAccess(ctx, body.zone)) return json(res, 403, { error: "cross_zone_denied" });
+      const depIds = Array.isArray(body.dependsOnTaskIds) ? body.dependsOnTaskIds : undefined;
+      if (depIds && depIds.length > 0) {
+        const items = orch.getState().workItems;
+        for (const depId of depIds) {
+          const depTask = items[depId];
+          if (depTask && !hasZoneAccess(ctx, depTask.zone)) {
+            return json(res, 403, { error: "cross_zone_denied" });
+          }
+        }
+      }
+      const task = orch.createTask(
+        {
+          title: body.title,
+          description: body.description,
+          zone: body.zone,
+          priority: body.priority,
+          assignedBotId: body.assignedBotId,
+          assignedBotName: body.assignedBotName,
+          leadBotId: body.leadBotId,
+          parentTaskId: body.parentTaskId,
+          dependsOnTaskIds: depIds,
+          dueAt: body.dueAt,
+        },
+        ctx.actor,
+      );
+      return json(res, 200, { success: true, task, team: scopedTeam(ctx) });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/team/tasks/steer") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const ctx = getTeamActor();
+      const body = (await readBody(req)) as { taskId?: string; action?: "steer" | "cancel"; note?: string };
+      if (!body.taskId || (body.action !== "steer" && body.action !== "cancel")) {
+        return json(res, 400, { error: "taskId and action (steer|cancel) are required" });
+      }
+      const orch = getEnterpriseTeamOrchestrator();
+      const target = orch.getState().workItems[body.taskId];
+      if (!target) return json(res, 404, { error: "task not found" });
+      if (!hasZoneAccess(ctx, target.zone)) return json(res, 403, { error: "cross_zone_denied" });
+      const updated = orch.steerOrCancelTask(body.taskId, body.action, body.note ?? "", ctx.actor);
+      return json(res, 200, { success: true, task: updated, team: scopedTeam(ctx) });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/team/tasks/review") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const ctx = getTeamActor();
+      const body = (await readBody(req)) as {
+        taskId?: string;
+        action?: "progress" | "approved" | "rejected";
+        status?: WorkItemStatus;
+        progressPct?: number;
+        blockerReason?: string;
+        deliverable?: string;
+        notes?: string;
+      };
+      if (!body.taskId) return json(res, 400, { error: "taskId is required" });
+      const orch = getEnterpriseTeamOrchestrator();
+      const target = orch.getState().workItems[body.taskId];
+      if (!target) return json(res, 404, { error: "task not found" });
+      if (!hasZoneAccess(ctx, target.zone)) return json(res, 403, { error: "cross_zone_denied" });
+      if (body.action === "approved" || body.action === "rejected") {
+        if (!ctx.canApprove) return json(res, 403, { error: "manager_or_admin_required_to_review" });
+        const updated = orch.reviewTeamTask(body.taskId, body.action, body.notes ?? "", ctx.actor);
+        return json(res, 200, { success: true, task: updated, team: scopedTeam(ctx) });
+      }
+      const updated = orch.updateTaskProgress(
+        body.taskId,
+        { status: body.status, progressPct: body.progressPct, blockerReason: body.blockerReason, deliverable: body.deliverable },
+        ctx.actor,
+      );
+      return json(res, 200, { success: true, task: updated, team: scopedTeam(ctx) });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/team/workflows") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const ctx = getTeamActor();
+      const body = (await readBody(req)) as {
+        name?: string;
+        description?: string;
+        scopeZone?: string;
+        trigger?: "manual" | "schedule" | "event";
+        maxHops?: number;
+        budgetCapUsd?: number;
+        steps?: DagWorkflowStep[];
+        publish?: boolean;
+      };
+      if (!body.name?.trim() || !Array.isArray(body.steps) || body.steps.length === 0) {
+        return json(res, 400, { error: "name and steps[] are required" });
+      }
+      const orch = getEnterpriseTeamOrchestrator();
+      const workflow = orch.createDagWorkflow(
+        {
+          name: body.name,
+          description: body.description,
+          scopeZone: body.scopeZone,
+          trigger: body.trigger,
+          maxHops: body.maxHops,
+          budgetCapUsd: body.budgetCapUsd,
+          steps: body.steps,
+          publish: body.publish ?? true,
+        },
+        ctx.actor,
+      );
+      return json(res, 200, { success: true, workflow, team: scopedTeam(ctx) });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/team/workflows/run") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const ctx = getTeamActor();
+      const body = (await readBody(req)) as {
+        workflowId?: string;
+        runId?: string;
+        action?: "continue" | "approve" | "reject";
+        notes?: string;
+      };
+      const orch = getEnterpriseTeamOrchestrator();
+      if (body.runId) {
+        const existingRun = orch.getState().dagRuns[body.runId];
+        if (!existingRun) return json(res, 404, { error: "dag run not found" });
+        if (!hasZoneAccess(ctx, existingRun.scopeZone)) return json(res, 403, { error: "cross_zone_denied" });
+        if ((body.action === "approve" || body.action === "reject") && !ctx.canApprove) {
+          return json(res, 403, { error: "manager_or_admin_required_to_approve" });
+        }
+        const run = orch.advanceDagRun(body.runId, body.action ?? "continue", ctx.actor, body.notes);
+        return json(res, 200, { success: true, run, team: scopedTeam(ctx) });
+      }
+      if (!body.workflowId) return json(res, 400, { error: "workflowId or runId is required" });
+      const wf = orch.getState().workflows[body.workflowId];
+      if (!wf) return json(res, 404, { error: "workflow not found" });
+      if (!hasZoneAccess(ctx, wf.scopeZone)) return json(res, 403, { error: "cross_zone_denied" });
+      if (wf.status !== "published" && !ctx.isAdmin) {
+        return json(res, 403, { error: "workflow_not_published" });
+      }
+      const wfId = body.workflowId;
+      const run = await enqueueInLane("team_workflow", async () => orch.startDagRun(wfId, ctx.actor));
+      return json(res, 200, { success: true, run, team: scopedTeam(ctx) });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/team/escalations/resolve") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const ctx = getTeamActor();
+      const body = (await readBody(req)) as { id?: string; decision?: "approved" | "reassigned" | "dismissed"; note?: string };
+      if (!body.id || !body.decision || !["approved", "reassigned", "dismissed"].includes(body.decision)) {
+        return json(res, 400, { error: "valid id and decision are required" });
+      }
+      const orch = getEnterpriseTeamOrchestrator();
+      const targetEsc = orch.getState().escalations[body.id];
+      if (!targetEsc) return json(res, 404, { error: "escalation not found" });
+      if (!hasZoneAccess(ctx, targetEsc.zone)) return json(res, 403, { error: "cross_zone_denied" });
+      if (!ctx.canApprove) return json(res, 403, { error: "manager_or_admin_required_to_resolve" });
+      const card = orch.resolveEscalation(body.id, body.decision, ctx.actor, body.note);
+      return json(res, 200, { success: true, escalation: card, team: scopedTeam(ctx) });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/team/reminders") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const ctx = getTeamActor();
+      const body = (await readBody(req)) as {
+        title?: string;
+        schedule?: "hourly" | "daily_0900" | "daily_1700" | "weekly_mon";
+        targetZone?: string;
+        targetChannel?: "dashboard" | "group_chat";
+        ianaTimezone?: string;
+        workStartHour?: number;
+        workEndHour?: number;
+        ownerEmail?: string;
+      };
+      if (!body.title?.trim()) return json(res, 400, { error: "title is required" });
+      const orch = getEnterpriseTeamOrchestrator();
+      const reminder = orch.createReminder(
+        {
+          title: body.title,
+          schedule: body.schedule,
+          targetZone: body.targetZone,
+          targetChannel: body.targetChannel,
+          ianaTimezone: body.ianaTimezone,
+          workStartHour: body.workStartHour,
+          workEndHour: body.workEndHour,
+          ownerEmail: body.ownerEmail,
+        },
+        ctx.actor,
+      );
+      return json(res, 200, { success: true, reminder, team: scopedTeam(ctx) });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/team/sweep") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const ctx = getTeamActor();
+      const orch = getEnterpriseTeamOrchestrator();
+      const sweep = orch.runProactiveSweep(ctx.actor);
+      return json(res, 200, { success: true, sweep, team: scopedTeam(ctx) });
+    }
+
+    // ── Phase 4: Omnichannel Group Chat (Zalo, Telegram, WhatsApp, Discord) ──
+    if (method === "GET" && path === "/api/enterprise/omnichannel") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const isAdmin = auth.scopes.includes("admin");
+      const actorEmail = (auth.kind === "session" ? auth.session.email : undefined)?.toLowerCase();
+      const emp = actorEmail ? getEnterpriseGovernanceStore().getState().employees[actorEmail] : undefined;
+      const omnichannel = getEnterpriseOmnichannelGateway().getScopedStateMasked({
+        isAdmin,
+        employeeZone: emp?.zone,
+        employeeEmail: actorEmail,
+      });
+      return json(res, 200, { omnichannel });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/omnichannel/channels") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as {
+        id?: string;
+        platform?: ChannelPlatform;
+        name?: string;
+        groupId?: string;
+        botId?: string;
+        botName?: string;
+        scopeZone?: string;
+        maxChannelTier?: DataClassificationTier;
+        allowExternalGuests?: boolean;
+        topicId?: string;
+        replyMode?: "always" | "mention_only";
+        botMentions?: string[];
+        pairingMode?: "strict_block" | "admin_approve";
+        telegramBotToken?: string;
+        discordWebhookUrl?: string;
+        webhookSecret?: string;
+        enabled?: boolean;
+      };
+      if (!body.platform || !body.name?.trim() || !body.groupId?.trim()) {
+        return json(res, 400, { error: "platform, name, and groupId are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const channel = getEnterpriseOmnichannelGateway().upsertChannel(
+        {
+          id: body.id,
+          platform: body.platform,
+          name: body.name,
+          groupId: body.groupId,
+          botId: body.botId,
+          botName: body.botName,
+          scopeZone: body.scopeZone,
+          maxChannelTier: body.maxChannelTier,
+          allowExternalGuests: body.allowExternalGuests,
+          topicId: body.topicId,
+          replyMode: body.replyMode,
+          botMentions: body.botMentions,
+          pairingMode: body.pairingMode,
+          telegramBotToken: body.telegramBotToken,
+          discordWebhookUrl: body.discordWebhookUrl,
+          webhookSecret: body.webhookSecret,
+          enabled: body.enabled,
+        },
+        actor,
+      );
+      return json(res, 200, { success: true, channel, omnichannel: getEnterpriseOmnichannelGateway().getStateMasked() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/omnichannel/bind/request") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const body = (await readBody(req)) as { employeeEmail?: string; platform?: ChannelPlatform };
+      const isAdmin = auth.scopes.includes("admin");
+      const sessionEmail = auth.kind === "session" ? auth.session.email : undefined;
+      const targetEmail = isAdmin && body.employeeEmail ? body.employeeEmail : sessionEmail;
+      if (!targetEmail || !targetEmail.includes("@") || !body.platform) {
+        return json(res, 400, { error: "valid employeeEmail and platform are required" });
+      }
+      const challenge = getEnterpriseOmnichannelGateway().issueBindingOtp(targetEmail, body.platform, sessionEmail || "admin");
+      return json(res, 200, { success: true, challenge, omnichannel: getEnterpriseOmnichannelGateway().getStateMasked() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/omnichannel/bind/verify") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const body = (await readBody(req)) as { code?: string; externalUserId?: string; externalDisplayName?: string };
+      if (!body.code || !body.externalUserId) {
+        return json(res, 400, { error: "code and externalUserId are required" });
+      }
+      const binding = getEnterpriseOmnichannelGateway().verifyBindingOtp(body.code, body.externalUserId, body.externalDisplayName);
+      if (!binding) return json(res, 400, { error: "invalid_or_expired_otp" });
+      return json(res, 200, { success: true, binding, omnichannel: getEnterpriseOmnichannelGateway().getStateMasked() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/omnichannel/bind/revoke") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const body = (await readBody(req)) as { platform?: ChannelPlatform; externalUserId?: string };
+      if (!body.platform || !body.externalUserId) {
+        return json(res, 400, { error: "platform and externalUserId are required" });
+      }
+      const isAdmin = auth.scopes.includes("admin");
+      const actorEmail = (auth.kind === "session" ? auth.session.email : undefined)?.toLowerCase();
+      const gw = getEnterpriseOmnichannelGateway();
+      const state = gw.getStateMasked();
+      const existing = state.bindings[`${body.platform}:${body.externalUserId.trim()}`];
+      if (!existing) return json(res, 404, { error: "binding not found" });
+      if (!isAdmin && existing.employeeEmail.toLowerCase() !== actorEmail) {
+        return json(res, 403, { error: "forbidden_revoke_other_employee" });
+      }
+      gw.revokeSingleBinding(body.platform, body.externalUserId, actorEmail || "admin");
+      const emp = actorEmail ? getEnterpriseGovernanceStore().getState().employees[actorEmail] : undefined;
+      return json(res, 200, {
+        success: true,
+        omnichannel: gw.getScopedStateMasked({ isAdmin, employeeZone: emp?.zone, employeeEmail: actorEmail }),
+      });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/omnichannel/ingest") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      if (!auth.scopes.includes("admin")) {
+        return json(res, 403, { error: "admin scope required for manual omnichannel simulation" });
+      }
+      const body = (await readBody(req)) as {
+        platform?: ChannelPlatform;
+        channelGroupId?: string;
+        topicId?: string;
+        isReplyToBot?: boolean;
+        externalUserId?: string;
+        externalDisplayName?: string;
+        messageText?: string;
+        botMaxTier?: DataClassificationTier;
+        replyToExternalId?: string;
+      };
+      if (!body.platform || !body.channelGroupId || !body.externalUserId || !body.messageText?.trim()) {
+        return json(res, 400, { error: "platform, channelGroupId, externalUserId, and messageText are required" });
+      }
+      const result = getEnterpriseOmnichannelGateway().processInboundMessage({
+        platform: body.platform,
+        channelGroupId: body.channelGroupId,
+        topicId: body.topicId,
+        isReplyToBot: Boolean(body.isReplyToBot),
+        externalUserId: body.externalUserId,
+        externalDisplayName: body.externalDisplayName,
+        messageText: body.messageText,
+        botMaxTier: body.botMaxTier,
+        replyToExternalId: body.replyToExternalId,
+      });
+      const isAdmin = auth.scopes.includes("admin");
+      const actorEmail = (auth.kind === "session" ? auth.session.email : undefined)?.toLowerCase();
+      const emp = actorEmail ? getEnterpriseGovernanceStore().getState().employees[actorEmail] : undefined;
+      return json(res, 200, {
+        success: result.allowed,
+        result,
+        omnichannel: getEnterpriseOmnichannelGateway().getScopedStateMasked({
+          isAdmin,
+          employeeZone: emp?.zone,
+          employeeEmail: actorEmail,
+        }),
+      });
+    }
+
+    // ── Phase 5: Per-Tenant Envelope Encryption, Key Rotation, Open Export & CEO Console ──
+
+    if (method === "POST" && path === "/api/enterprise/omnichannel/pairing/review") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { requestId?: string; decision?: "approved" | "rejected" };
+      if (!body.requestId || (body.decision !== "approved" && body.decision !== "rejected")) {
+        return json(res, 400, { error: "requestId and decision (approved|rejected) are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const updated = getEnterpriseOmnichannelGateway().approvePairingRequest(body.requestId, body.decision, actor);
+      if (!updated) return json(res, 404, { error: "pairing request not found" });
+      return json(res, 200, { success: true, request: updated, omnichannel: getEnterpriseOmnichannelGateway().getStateMasked() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/omnichannel/contacts/block") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { platform?: ChannelPlatform; externalUserId?: string; displayName?: string; blocked?: boolean };
+      const platform = body.platform;
+      if ((platform !== "telegram" && platform !== "zalo" && platform !== "discord" && platform !== "whatsapp") || !body.externalUserId?.trim()) {
+        return json(res, 400, { error: "valid platform and externalUserId are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const contact = getEnterpriseOmnichannelGateway().blockChannelContact(platform, body.externalUserId, body.displayName, body.blocked !== false, actor);
+      return json(res, 200, { success: true, contact, omnichannel: getEnterpriseOmnichannelGateway().getStateMasked() });
+    }
+
+    if (method === "GET" && path === "/api/enterprise/omnichannel/sessions") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const gw = getEnterpriseOmnichannelGateway();
+      const masked = gw.getStateMasked();
+      const sessions = Object.values(masked.channels).map((ch) => ({
+        id: ch.id,
+        platform: ch.platform,
+        groupId: ch.groupId,
+        topicId: ch.topicId,
+        groupName: ch.name,
+        botName: ch.botName,
+        epoch: gw.getSessionEpoch(ch.platform, ch.groupId, ch.topicId),
+      }));
+      return json(res, 200, { sessions, sessionEpochs: masked.sessionEpochs ?? {} });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/omnichannel/sessions/reset") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { platform?: ChannelPlatform; groupId?: string; topicId?: string };
+      const platform = body.platform;
+      if ((platform !== "telegram" && platform !== "zalo" && platform !== "discord" && platform !== "whatsapp") || !body.groupId?.trim()) {
+        return json(res, 400, { error: "valid platform and groupId are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const epoch = getEnterpriseOmnichannelGateway().resetChannelSession(platform, body.groupId, body.topicId, actor);
+      return json(res, 200, { success: true, epoch, omnichannel: getEnterpriseOmnichannelGateway().getStateMasked() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/team/delegation-links") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { sourceBotId?: string; targetBotIds?: string[] };
+      if (!body.sourceBotId?.trim() || !Array.isArray(body.targetBotIds)) {
+        return json(res, 400, { error: "sourceBotId and targetBotIds array are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const links = getEnterpriseTeamOrchestrator().setDelegationLinks(body.sourceBotId, body.targetBotIds, actor);
+      return json(res, 200, { success: true, targetBotIds: links, team: getEnterpriseTeamOrchestrator().getState() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/team/bot-profile") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as {
+        botId?: string;
+        botName?: string;
+        botMode?: "predefined" | "open";
+        isSystemBot?: boolean;
+      };
+      if (!body.botId?.trim() || !body.botName?.trim()) {
+        return json(res, 400, { error: "botId and botName are required" });
+      }
+      if (body.botMode && body.botMode !== "predefined" && body.botMode !== "open") {
+        return json(res, 400, { error: "botMode must be predefined or open" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      try {
+        const profile = getEnterpriseTeamOrchestrator().upsertBotProfile(
+          {
+            botId: body.botId.trim(),
+            botName: body.botName.trim(),
+            botMode: body.botMode,
+            isSystemBot: body.isSystemBot,
+          },
+          actor,
+        );
+        return json(res, 200, { success: true, profile, team: getEnterpriseTeamOrchestrator().getState() });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "bot_profile_error";
+        return json(res, msg === "system_bot_readonly" ? 403 : 400, { error: msg });
+      }
+    }
+
+    if (method === "POST" && path === "/api/enterprise/team/approvals/resolve") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { approvalId?: string; decision?: "approved" | "rejected" };
+      if (!body.approvalId || (body.decision !== "approved" && body.decision !== "rejected")) {
+        return json(res, 400, { error: "approvalId and decision are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const updated = getEnterpriseTeamOrchestrator().resolvePendingApproval(body.approvalId, body.decision, actor);
+      if (!updated) return json(res, 404, { error: "approval not found" });
+      return json(res, 200, { success: true, approval: updated, team: getEnterpriseTeamOrchestrator().getState() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/webhooks/ingest") {
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as {
+        eventId?: string;
+        source?: string;
+        workflowId?: string;
+        title?: string;
+        description?: string;
+        zone?: string;
+        assignedBotId?: string;
+      };
+      const rawJson = JSON.stringify(body ?? {});
+      const secret =
+        getEnterpriseSovereigntyManager().unsealTenantSecret("default", "webhook_ingest_secret") ||
+        process.env.RAI2_WEBHOOK_SECRET ||
+        process.env.OMB_SESSION_SECRET ||
+        "";
+      if (!secret) {
+        return json(res, 403, { error: "webhook_ingest_secret_not_configured" });
+      }
+      const sigHeader = String(req.headers["x-webhook-signature"] ?? "");
+      const secHeader = String(req.headers["x-webhook-secret"] ?? "");
+      let verified = false;
+      if (sigHeader) {
+        const expected = createHmac("sha256", secret).update(rawJson).digest("hex");
+        const cleanSig = sigHeader.replace(/^sha256=/i, "");
+        const a = Buffer.from(expected, "utf8");
+        const b = Buffer.from(cleanSig, "utf8");
+        verified = a.length === b.length && timingSafeEqual(a, b);
+      } else if (secHeader) {
+        const a = Buffer.from(secret, "utf8");
+        const b = Buffer.from(secHeader, "utf8");
+        verified = a.length === b.length && timingSafeEqual(a, b);
+      }
+      if (!verified) {
+        return json(res, 403, { error: "invalid_webhook_signature" });
+      }
+      const idempKey = String(req.headers["idempotency-key"] ?? body.eventId ?? "").trim();
+      if (idempKey) {
+        if (webhookIngestReplay.has(idempKey)) {
+          return json(res, 200, { ok: true, duplicate: true });
+        }
+        if (webhookIngestReplay.size > 2000) webhookIngestReplay.clear();
+        webhookIngestReplay.add(idempKey);
+      }
+      const injTitle = scanPromptInjection(body.title ?? "", { mode: "block", isExternalGuest: true, auditActor: `webhook:${body.source || "external"}` });
+      const injDesc = scanPromptInjection(body.description ?? "", { mode: "block", isExternalGuest: true, auditActor: `webhook:${body.source || "external"}` });
+      if (injTitle.blocked || injDesc.blocked) {
+        return json(res, 400, { error: "prompt_injection_blocked" });
+      }
+      const orch = getEnterpriseTeamOrchestrator();
+      if (body.workflowId?.trim() && orch.getState().workflows[body.workflowId.trim()]) {
+        const wfId = body.workflowId.trim();
+        const run = await enqueueInLane("team_workflow", async () => orch.startDagRun(wfId, `webhook:${body.source || "external"}`));
+        getWorkspaceAuditLedger().append("default", `webhook:${body.source || "external"}`, "enterprise.webhook_ingest_accepted", {
+          runId: run.id,
+          workflowId: wfId,
+          source: body.source || "external",
+        });
+        return json(res, 200, { ok: true, runId: run.id });
+      }
+      const task = orch.createTask(
+        {
+          title: body.title?.trim() || `Sự kiện từ ${body.source || "Webhook"}`,
+          description: body.description?.trim() || rawJson.slice(0, 1000),
+          zone: body.zone || "all",
+          assignedBotId: body.assignedBotId || "enterprise-group-bot",
+          priority: "high",
+        },
+        `webhook:${body.source || "external"}`,
+      );
+      getWorkspaceAuditLedger().append("default", `webhook:${body.source || "external"}`, "enterprise.webhook_ingest_accepted", {
+        taskId: task.id,
+        source: body.source || "external",
+      });
+      return json(res, 200, { ok: true, taskId: task.id });
+    }
+
+    if (method === "GET" && path === "/api/enterprise/tools") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      return json(res, 200, { tools: getEnterpriseToolsManager().listToolsMasked() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/tools") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as {
+        id?: string;
+        name?: string;
+        description?: string;
+        url?: string;
+        method?: EnterpriseToolMethod;
+        timeoutMs?: number;
+        headers?: Record<string, string>;
+        apiKey?: string;
+        authHeaderName?: string;
+        enabled?: boolean;
+      };
+      if (!body.name?.trim() || !body.url?.trim()) {
+        return json(res, 400, { error: "name and url are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      try {
+        const tool = await getEnterpriseToolsManager().upsertTool(
+          { ...body, name: body.name, url: body.url },
+          actor,
+        );
+        return json(res, 200, { success: true, tool, tools: getEnterpriseToolsManager().listToolsMasked() });
+      } catch (err) {
+        return json(res, 400, { error: err instanceof Error ? err.message : "tool_upsert_failed" });
+      }
+    }
+
+    if (method === "POST" && path === "/api/enterprise/tools/invoke") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const body = (await readBody(req)) as { toolId?: string; payload?: Record<string, unknown> };
+      if (!body.toolId?.trim()) return json(res, 400, { error: "toolId is required" });
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "employee";
+      const out = await getEnterpriseToolsManager().invokeTool({
+        toolId: body.toolId.trim(),
+        actorIdentifier: actor,
+        payload: body.payload,
+      });
+      return json(res, out.ok ? 200 : 400, out);
+    }
+
+    if (method === "DELETE" && path.startsWith("/api/enterprise/tools/")) {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const toolId = decodeURIComponent(path.slice("/api/enterprise/tools/".length)).trim();
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const deleted = getEnterpriseToolsManager().deleteTool(toolId, actor);
+      if (!deleted) return json(res, 404, { error: "tool_not_found" });
+      return json(res, 200, { success: true, tools: getEnterpriseToolsManager().listToolsMasked() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/governance/bot-policy") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as {
+        botId?: string;
+        reasoningEffort?: "low" | "medium" | "high";
+        fallbackEngineIds?: string[];
+      };
+      if (!body.botId?.trim()) return json(res, 400, { error: "botId is required" });
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const policy = getEnterpriseGovernanceStore().upsertBotRuntimePolicy(
+        {
+          botId: body.botId.trim(),
+          reasoningEffort: body.reasoningEffort,
+          fallbackEngineIds: body.fallbackEngineIds,
+        },
+        actor,
+      );
+      return json(res, 200, { success: true, policy });
+    }
+
+    if (method === "GET" && path === "/api/enterprise/memory/search") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const q = url.searchParams.get("q") || "";
+      const isAdmin = Boolean(auth.scopes.includes("admin"));
+      const email = (auth.kind === "session" ? auth.session.email : undefined)?.toLowerCase();
+      const emp = email ? getEnterpriseGovernanceStore().getState().employees[email] : undefined;
+      const zone = isAdmin ? (url.searchParams.get("zone") || "all") : (emp?.zone || "all");
+      const tier: DataClassificationTier = isAdmin
+        ? ((url.searchParams.get("tier") as DataClassificationTier) || "internal")
+        : (emp?.maxDataTier || "internal");
+      const idx = getEnterpriseMemoryIndex();
+      idx.backfillFromBrain(getEnterpriseBrainStore().getState());
+      const hits = idx.searchRelevantMemory(q, zone, tier, 10);
+      return json(res, 200, { hits });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/memory/upload") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req, 14_680_064)) as {
+        filename?: string;
+        contentBase64?: string;
+        contentText?: string;
+        zone?: string;
+        dataTier?: DataClassificationTier;
+        preloadMode?: MemoryPreloadMode;
+      };
+      if (!body.filename?.trim() || (!body.contentBase64 && !body.contentText)) {
+        return json(res, 400, { error: "filename and contentBase64 or contentText are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      try {
+        const buf = body.contentBase64
+          ? Buffer.from(body.contentBase64, "base64")
+          : Buffer.from(body.contentText || "", "utf8");
+        const out = getEnterpriseMemoryIndex().ingestUploadedDocument({
+          filename: body.filename.trim(),
+          buffer: buf,
+          zone: body.zone || "all",
+          dataTier: body.dataTier || "internal",
+          preloadMode: body.preloadMode || "on_demand",
+          actor,
+        });
+        return json(res, 200, { success: true, document: out });
+      } catch (err) {
+        return json(res, 400, { error: err instanceof Error ? err.message : "upload_failed" });
+      }
+    }
+
+    if (method === "GET" && path === "/api/enterprise/memory/documents") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const isAdmin = Boolean(auth.scopes.includes("admin"));
+      const email = (auth.kind === "session" ? auth.session.email : undefined)?.toLowerCase();
+      const emp = email ? getEnterpriseGovernanceStore().getState().employees[email] : undefined;
+      const zone = isAdmin ? "all" : (emp?.zone || "all");
+      return json(res, 200, { documents: getEnterpriseMemoryIndex().listUploadedDocuments(zone) });
+    }
+
+    if (method === "DELETE" && path.startsWith("/api/enterprise/memory/documents/")) {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const docId = decodeURIComponent(path.slice("/api/enterprise/memory/documents/".length)).trim();
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const deleted = getEnterpriseMemoryIndex().deleteSemanticDoc(docId, actor);
+      if (!deleted) return json(res, 404, { error: "document_not_found" });
+      return json(res, 200, { success: true, documents: getEnterpriseMemoryIndex().listUploadedDocuments("all") });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/memory/cleanup-ttl") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const removed = getEnterpriseMemoryIndex().pruneExpiredEpisodicMemories();
+      return json(res, 200, { success: true, removed });
+    }
+
+    if (method === "GET" && path === "/api/enterprise/traces") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      return json(res, 200, {
+        traces: listExecutionTraces(50),
+        telemetry: getExecutionTelemetrySummary(),
+        schedulerLanes: getSchedulerLaneStats(),
+      });
+    }
+
+    if (method === "GET" && path === "/api/enterprise/ceo-console") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const tenantId = url.searchParams.get("tenantId") || "default";
+      const consoleSnap = getEnterpriseSovereigntyManager().buildCeoConsoleSnapshot(tenantId);
+      return json(res, 200, { console: consoleSnap });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/sovereignty/secrets") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { tenantId?: string; secretName?: string; plaintext?: string };
+      if (!body.secretName?.trim() || !body.plaintext) {
+        return json(res, 400, { error: "secretName and plaintext are required" });
+      }
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const mgr = getEnterpriseSovereigntyManager();
+      mgr.sealTenantSecret(body.tenantId || "default", body.secretName, body.plaintext, actor);
+      return json(res, 200, {
+        success: true,
+        keyStatus: mgr.getKeyStatusMasked(body.tenantId || "default"),
+      });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/sovereignty/rotate-key") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { tenantId?: string };
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const mgr = getEnterpriseSovereigntyManager();
+      const rotated = mgr.rotateTenantDek(body.tenantId || "default", actor);
+      return json(res, 200, {
+        success: true,
+        rotated,
+        keyStatus: mgr.getKeyStatusMasked(body.tenantId || "default"),
+      });
+    }
+
+    if (method === "DELETE" && path === "/api/enterprise/sovereignty/secrets") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { tenantId?: string; secretName?: string };
+      if (!body.secretName?.trim()) return json(res, 400, { error: "secretName is required" });
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const mgr = getEnterpriseSovereigntyManager();
+      const deleted = mgr.deleteTenantSecret(body.tenantId || "default", body.secretName, actor);
+      return json(res, 200, { success: deleted, keyStatus: mgr.getKeyStatusMasked(body.tenantId || "default") });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/sovereignty/verify-backup") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as { tenantId?: string; keyVersion?: number; ciphertext?: string };
+      if (!body.ciphertext || body.ciphertext.length > 20_000_000 || typeof body.keyVersion !== "number" || body.keyVersion < 1) {
+        return json(res, 400, { error: "keyVersion and ciphertext are required" });
+      }
+      const resVerify = getEnterpriseSovereigntyManager().verifyEncryptedBackupPackage({
+        tenantId: body.tenantId || "default",
+        keyVersion: body.keyVersion,
+        ciphertext: body.ciphertext,
+      });
+      return json(res, 200, resVerify);
+    }
+
+    if (method === "GET" && path === "/api/enterprise/sovereignty/export") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const tenantId = url.searchParams.get("tenantId") || "default";
+      const format = url.searchParams.get("format") || "json";
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const mgr = getEnterpriseSovereigntyManager();
+      if (format === "pdf") {
+        const pdfBuf = mgr.buildPdfExportBuffer(tenantId, actor);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/pdf");
+        res.setHeader("Content-Disposition", 'attachment; filename="rai2-sovereign-export.pdf"');
+        res.end(pdfBuf);
+        return;
+      }
+      if (format === "sqlite") {
+        const sqliteBuf = mgr.buildSqliteExportBuffer(tenantId, actor);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/vnd.sqlite3");
+        res.setHeader("Content-Disposition", 'attachment; filename="rai2-sovereign-export.sqlite"');
+        res.end(sqliteBuf);
+        return;
+      }
+      const bundle = mgr.buildOpenExportBundle(tenantId, actor);
+      if (format === "markdown") {
+        return json(res, 200, { format: "markdown", content: bundle.markdownBundle });
+      }
+      if (format === "csv") {
+        return json(res, 200, { format: "csv", content: bundle.csvBundle });
+      }
+      if (format === "encrypted") {
+        return json(res, 200, { format: "encrypted", package: bundle.encryptedBackupPackage });
+      }
+      return json(res, 200, { format: "json", bundle: bundle.jsonBundle });
     }
 
     return PASS;

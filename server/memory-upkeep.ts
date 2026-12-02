@@ -5,6 +5,8 @@ import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import { CaptureBuffer, captureItemLimit, capturePrompt, captureSize, newCandidates, parseCandidates, statedInConversation, worthCapturing, type Candidate, type CaptureBatch, type CaptureTurn } from "./memory-capture.ts";
 import { DREAM_FIRST_LOOKBACK_MS, DREAM_MIN_CONVERSATIONS, dreamPrompt, parseDream, type DreamConversation } from "./memory-dream.ts";
+import { getEnterpriseBrainStore } from "./enterprise-brain.ts";
+import { isEnterpriseRuntimeBot } from "./enterprise-runtime-hooks.ts";
 import { checkDreamFacts } from "./memory-fact-checks.ts";
 import { factIdentity, lineFactIdentity, notebookIdentities } from "./memory-entries.ts";
 import { mergeTopicText } from "./memory-topics.ts";
@@ -764,6 +766,21 @@ export function createMemoryUpkeep(deps: UpkeepDeps): MemoryUpkeep {
     }
     const dreamt = parseDream(answer, conversations.length, notebook.length);
     dreamt.learned = dreamt.learned.filter((item) => checkDreamFacts(item.text, item.from, item.evidence, conversations) && !isForgotten(item.text));
+    if (dreamt.learned.length > 0 && isEnterpriseRuntimeBot(bot)) {
+      try {
+        const brain = getEnterpriseBrainStore();
+        for (const item of dreamt.learned.slice(0, 3)) {
+          const text = String(item.text || "").trim();
+          if (!text) continue;
+          brain.recordDreamPatternToKnowledge({
+            title: `[${bot.name}] ${text.slice(0, 80)}`,
+            content: text,
+            scopeZone: (bot as { section?: string }).section || "all",
+            sourceRef: `memory-dream:${botId}:${today}`,
+          });
+        }
+      } catch {}
+    }
     dreamt.outdated = dreamt.outdated.filter((item) => checkDreamFacts(item.now, item.from, item.evidence, conversations) && !isForgotten(item.now));
     const source = `dream across ${conversations.length} chats`;
     // Re-read inside the write: if the notes changed after the prompt, its line numbers are stale.

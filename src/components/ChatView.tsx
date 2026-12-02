@@ -11,6 +11,7 @@ import { isMarginGuardAlert } from "@/lib/margin-guard";
 import { MarginGuardChatCard } from "./MarginGuardChatCard";
 import { MarginGuardModal } from "./MarginGuardModal";
 import { AgenticOsPanel } from "./AgenticOsPanel";
+import { TourGuideToggleButton } from "./Rai2QuickTour";
 import { useRai2Mode } from "@/lib/rai2-mode";
 import { copyText } from "@/lib/copy-text";
 import { ReactAction, ReactionChips } from "@/components/Reactions";
@@ -1234,6 +1235,7 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
           >
             <Monitor size={16} />{busy && place === "browser" && <span aria-hidden="true" className="absolute right-1 top-1 size-1.5 animate-pulse rounded-full bg-success" data-testid="computer-button-live" />}
           </button>}
+          <TourGuideToggleButton compact={Boolean(phoneMenu)} />
           {phoneMenu ? <ChatMoreMenu bot={bot} phoneHeader /> : (advanced || remoteClient) && <ChatHeaderMenu key={`menu:${bot.threadId}`} bot={bot} />}
         </div>
         </div>
@@ -1336,11 +1338,11 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
             </div>
           )}
           {bot.busy && (
-            <div data-quick-steer-bar className="flex flex-wrap items-center gap-2 px-3 py-1.5 my-2 rounded-lg bg-[var(--bg-card,rgba(0,0,0,0.4))] border border-[var(--border-subtle,rgba(255,255,255,0.08))] backdrop-blur-md w-fit animate-fade-in">
+            <div data-quick-steer-bar className="flex flex-wrap items-center gap-2 px-3 py-2 my-2 rounded-2xl bg-card/95 border border-hairline/60 shadow-sm backdrop-blur-md w-fit max-w-full animate-fade-in">
               {budgetInfo && (
                 <span
                   data-budget-guard-indicator
-                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 font-medium"
                   title="Pre-flight Budget Guard: Chi tiêu tháng / Ngân sách tối đa"
                 >
                   <span className="text-[10px]">⚡</span>
@@ -1348,7 +1350,7 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
                   <span className="text-ink-secondary/60">/ ${budgetInfo.monthlyCapUsd.toFixed(0)}</span>
                 </span>
               )}
-              <span className="text-[11px] font-medium text-ink-secondary flex items-center gap-1.5">
+              <span className="text-xs font-medium text-ink flex items-center gap-1.5">
                 <span className="inline-block size-1.5 rounded-full bg-amber-400 animate-pulse" />
                 Đang chạy lượt...
               </span>
@@ -1365,7 +1367,7 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
                     console.warn("[QuickSteer] cancel failed:", err);
                   }
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs rounded-full bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 transition-all font-medium cursor-pointer"
+                className="inline-flex min-h-[30px] max-sm:min-h-[36px] items-center gap-1 px-3 py-1 text-xs rounded-full bg-rose-500/12 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/25 transition-all font-medium cursor-pointer"
                 title="Dừng lượt AI ngay lập tức"
               >
                 <span>⏹</span>
@@ -1375,14 +1377,14 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
                 <button
                   type="button"
                   onClick={() => setInlineSteerActive(true)}
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs rounded-full bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border border-sky-500/20 transition-all font-medium cursor-pointer"
-                  title="Bổ sung chỉ đạo bẻ lái giữa chừng"
+                  className="inline-flex min-h-[30px] max-sm:min-h-[36px] items-center gap-1 px-3 py-1 text-xs rounded-full bg-sky-500/12 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/25 transition-all font-medium cursor-pointer"
+                  title="Bổ sung chỉ đạo cho AI ngay giữa lượt"
                 >
                   <span>↪</span>
-                  Bẻ lái
+                  Chỉ đạo thêm
                 </button>
               ) : (
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 max-sm:w-full">
                   <input
                     type="text"
                     value={inlineSteerText}
@@ -1405,8 +1407,8 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
                         setInlineSteerActive(false);
                       }
                     }}
-                    placeholder="Nhập chỉ đạo bẻ lái rồi ấn Enter..."
-                    className="px-2 py-0.5 text-xs rounded-md bg-inset/50 border border-hairline/60 text-ink focus:outline-none focus:border-accent w-48 transition-all"
+                    placeholder="Nhập chỉ đạo thêm rồi ấn Enter..."
+                    className="px-2.5 py-1.5 text-xs rounded-lg bg-inset border border-hairline/60 text-ink focus:outline-none focus:border-accent w-full sm:w-52 min-h-[34px] transition-all"
                     autoFocus
                   />
                   <button
@@ -1426,7 +1428,7 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
                         console.warn("[QuickSteer] redirect failed:", err);
                       }
                     }}
-                    className="px-2 py-0.5 text-xs rounded-md bg-accent text-white font-medium disabled:opacity-40 cursor-pointer"
+                    className="min-h-[34px] px-3 py-1 text-xs rounded-lg bg-accent text-white font-medium disabled:opacity-40 cursor-pointer"
                   >
                     Gửi
                   </button>

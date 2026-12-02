@@ -1,0 +1,35 @@
+services:
+  rai2-enterprise:
+    build:
+      context: ../..
+      dockerfile: deploy/onprem/Dockerfile
+    image: rai2-enterprise:latest
+    container_name: rai2-enterprise
+    restart: unless-stopped
+    ports:
+      - "${RAI2_PORT:-4190}:4190"
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      - OPENMAUSBOT_DATA_DIR=/var/lib/rai2
+      - RAI2_CUSTOM_ONPREM=1
+    volumes:
+      - rai2_data:/var/lib/rai2
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4190/api/enterprise/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: rai2-ollama
+    profiles: ["ollama"]
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama
+
+volumes:
+  rai2_data:
+  ollama_data:

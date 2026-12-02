@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
@@ -23,6 +24,18 @@ const personalInputSchema = z.object({
   gatewayUrl: z.string().trim().max(512).optional(),
   assignedBotId: z.string().trim().max(128).optional(),
 }).strict();
+
+
+function safeSecretEqual(expected: string, provided: string): boolean {
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(provided, "utf8");
+  return a.length > 0 && a.length === b.length && timingSafeEqual(a, b);
+}
+
+function isLoopbackAddr(addr: string | undefined): boolean {
+  if (!addr) return false;
+  return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
+}
 
 export interface ZaloRouteDeps {
   dataDir?: string;
@@ -53,6 +66,18 @@ export function createZaloRoutes(deps: ZaloRouteDeps = {}): RouteHandler {
   return async ({ req, res, path, method, auth, json, readBody }) => {
     // 1. Zalo Inbound Webhook (public endpoint from VNG Zalo servers)
     if (path === "/api/webhooks/zalo-oa" && method === "POST") {
+      const oaCfg = readOA();
+      if (oaCfg?.webhookSecret) {
+        const provided = String(req.headers?.["x-zalo-webhook-secret"] ?? req.headers?.["x-webhook-secret"] ?? "");
+        if (!safeSecretEqual(oaCfg.webhookSecret, provided)) {
+          return json(res, 403, { error: "invalid_zalo_webhook_secret" });
+        }
+      } else {
+        const remoteAddr = req.socket?.remoteAddress;
+        if (remoteAddr && !isLoopbackAddr(remoteAddr)) {
+          return json(res, 403, { error: "zalo_oa_loopback_or_secret_required" });
+        }
+      }
       const rawBody = await readBody(req, 1_048_576);
       if (rawBody && typeof rawBody === "object") {
         const event = rawBody as Record<string, unknown>;
@@ -70,6 +95,19 @@ export function createZaloRoutes(deps: ZaloRouteDeps = {}): RouteHandler {
 
     // 2. Zalo Personal Inbound Webhook (forwarded from Zalo Gateway)
     if (path === "/api/webhooks/zalo-personal" && method === "POST") {
+      const personalCfg = readPersonal();
+      if (personalCfg?.secretKey) {
+        const bearer = String(req.headers?.["authorization"] ?? "").replace(/^Bearer\s+/i, "");
+        const provided = String(req.headers?.["x-zalo-personal-secret"] ?? req.headers?.["x-webhook-secret"] ?? bearer);
+        if (!safeSecretEqual(personalCfg.secretKey, provided)) {
+          return json(res, 403, { error: "invalid_zalo_personal_secret" });
+        }
+      } else {
+        const remoteAddr = req.socket?.remoteAddress;
+        if (remoteAddr && !isLoopbackAddr(remoteAddr)) {
+          return json(res, 403, { error: "zalo_personal_loopback_or_secret_required" });
+        }
+      }
       const rawBody = await readBody(req, 1_048_576);
       if (rawBody && typeof rawBody === "object") {
         const payload = rawBody as { workspaceId?: string; fromId?: string; text?: string; fromName?: string };
