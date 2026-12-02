@@ -99,7 +99,7 @@ import { cloudComputerRpc } from "./cloud-computer-tools.ts";
 import { chartRenderer, compileChart, dataEngine, validateVegaLite } from "./data/deps.ts";
 import { BUILT_IN_DATA_SYSTEM_PROMPT } from "./data/instructions.ts";
 import { DATA_INTERNAL_MCP_PATH, dataRpc } from "./data/rpc.ts";
-import { removeRetiredAppFiles } from "./retired-apps.ts"; import { createEmailRoutes } from "./routes/email.ts"; import { createEmailHost, EMAIL_INTERNAL_MCP_PATH } from "./email/host.ts"; import { createEmailService } from "./email/service.ts"; import { createPostizRoutes } from "./routes/postiz.ts"; import { createPostiz } from "./postiz/service.ts"; import { createZaloRoutes } from "./routes/zalo.ts";
+import { removeRetiredAppFiles } from "./retired-apps.ts"; import { createEmailRoutes } from "./routes/email.ts"; import { createEmailHost, EMAIL_INTERNAL_MCP_PATH } from "./email/host.ts"; import { createEmailService } from "./email/service.ts"; import { createPostizRoutes } from "./routes/postiz.ts"; import { createPostiz } from "./postiz/service.ts"; import { createZaloRoutes, dispatchZaloOAReply, refreshZaloOAAccessToken } from "./routes/zalo.ts";
 import { createPhones } from "./host/phones.ts";
 import { NOT_THE_OWNER } from "./phones/owner.ts";
 import { PHONE_INTERNAL_MCP_PATH } from "./phones/rpc.ts";
@@ -12565,6 +12565,23 @@ bus.subscribe((event: RuntimeEvent) => {
     : msgs.findLast((m) => m.role === "user" && m.kind === "text");
   if (!asked?.text) return;
 
+  const oaMatch = /\[Tin nhắn từ Zalo OA - ([^\]]+)\]:\n?([\s\S]*)/.exec(asked.text);
+  if (oaMatch) {
+    const oaUserId = oaMatch[1]!.trim();
+    const oaRawReply = event.ok
+      ? (replyAt >= 0 ? msgs[replyAt]?.text : null)
+      : "Dạ, hiện tại hệ thống đang gặp sự cố tạm thời. Quý khách vui lòng thử lại sau giây lát nhé.";
+    if (oaRawReply) {
+      const safeOaText = getRai2EntitlementSnapshot().enterpriseAccess
+        ? applyEnterpriseOutboundDlp(oaRawReply, "zalo-oa-bot").sanitizedText
+        : oaRawReply;
+      void dispatchZaloOAReply(oaUserId, safeOaText, DATA_DIR).catch((err) => {
+        console.warn(`[zalo-oa] outbound send failed for ${oaUserId}:`, err);
+      });
+    }
+    return;
+  }
+
   const match = /\[Tin nhắn từ Zalo.*?\| ws:([^\s|\]]+) \| from:([^\s|\]]+)\]:\n?([\s\S]*)/.exec(asked.text);
   if (!match) return;
   const [, wsId, toId] = match;
@@ -12587,6 +12604,27 @@ bus.subscribe((event: RuntimeEvent) => {
     console.warn(`[zalo-personal] outbound send failed for ${toId}:`, err);
   });
 });
+
+// Auto-sync persistent Zalo Gateway webhooks on startup for this tenant
+{
+  const wsSlug = process.env.OMB_SIGNIN_TENANT_SLUG || basename(dirname(DATA_DIR)) || "default";
+  const appPort = process.env.OMB_PORT || String(PORT);
+  void fetch("http://127.0.0.1:18789/configure-webhook", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      workspaceId: wsSlug,
+      webhookUrl: `http://127.0.0.1:${appPort}/api/webhooks/zalo-personal`,
+      enterpriseWebhookUrl: `http://127.0.0.1:${appPort}/api/webhooks/zalo-enterprise`,
+    }),
+    signal: AbortSignal.timeout(3000),
+  }).catch(() => {});
+}
+
+// Proactive 12-hour Zalo OA token refresh (VNG tokens expire every 25h)
+setInterval(() => {
+  void refreshZaloOAAccessToken(DATA_DIR).catch(() => {});
+}, 12 * 60 * 60_000).unref();
 ROUTES.push(phones.routes);
 ROUTES.push(createSkillShareRoutes({ enabled: () => skillsHost.mode() !== "off", botExists: (id) => Boolean(store.bot(id)),
   cardRefusal: (auth, threadId, requestId) => cardAnswerRefusal(auth, threadId, requestId, "allow"), shareFromReceipt: skillsHost.shareFromReceipt, shareFromBot: skillsHost.shareFromBot }));

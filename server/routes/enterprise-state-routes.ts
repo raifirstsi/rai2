@@ -305,7 +305,11 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       }
       const headerSecret = String(req.headers["x-zalo-webhook-secret"] ?? req.headers["x-webhook-secret"] ?? "");
       const secCheck = gw.verifyZaloWebhookSecret(groupId, headerSecret);
-      if (!secCheck.ok) {
+      const remoteAddr = req.socket?.remoteAddress || "";
+      const isLoopback = remoteAddr === "127.0.0.1" || remoteAddr === "::1" || remoteAddr === "::ffff:127.0.0.1";
+      const chForSec = gw.findChannelConfig("zalo", groupId);
+      const allowLoopbackDefault = isLoopback && chForSec && !chForSec.webhookSecret;
+      if (!secCheck.ok && !allowLoopbackDefault) {
         return json(res, 403, { error: "invalid_zalo_webhook_secret" });
       }
       const updateKey = body.updateId !== undefined ? `zalo:${groupId}:${body.updateId}` : undefined;
@@ -380,7 +384,7 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         }
       }
       if (finalReply) {
-        void gw.dispatchZaloReply(body.workspaceId || "default", groupId, finalReply);
+        void gw.dispatchZaloReply(body.workspaceId || process.env.OMB_SIGNIN_TENANT_SLUG || "default", groupId, finalReply, "group");
       }
       return json(res, 200, { ok: true, result: resMsg });
     }
