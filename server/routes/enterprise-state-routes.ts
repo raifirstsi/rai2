@@ -9,10 +9,10 @@ import { getPromotionGate } from "../promotion-gate.ts";
 import { getPulseScheduler } from "../pulse-scheduler.ts";
 import { getEnterpriseGovernanceStore, ROLE_DEFAULT_MAX_TIER, type DataClassificationTier, type EmployeeRole } from "../enterprise-governance.ts";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { scanAndRedactText } from "../enterprise-dlp.ts";
+import { scanAndRedactText, scanPromptInjection } from "../enterprise-dlp.ts";
 import { getEnterpriseToolsManager, type EnterpriseToolMethod } from "../enterprise-tools.ts";
-import { listExecutionTraces, getExecutionTelemetrySummary } from "../enterprise-governance.ts";
-import { getSchedulerLaneStats } from "../enterprise-scheduler-lanes.ts";
+import { listExecutionTraces, getExecutionTelemetrySummary, recordExecutionTrace } from "../enterprise-governance.ts";
+import { enqueueInLane, getSchedulerLaneStats } from "../enterprise-scheduler-lanes.ts";
 import { getEnterpriseBrainStore, matchesZone, type KnowledgeKind, type PromotionStatus } from "../enterprise-brain.ts";
 import { getEnterpriseTeamOrchestrator, type DagWorkflowStep, type WorkItemStatus, type WorkPriority } from "../enterprise-team.ts";
 import { getEnterpriseOmnichannelGateway, type ChannelPlatform } from "../enterprise-omnichannel.ts";
@@ -192,18 +192,34 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       });
       let finalReply = resMsg.outboundReply;
       if (resMsg.allowed && resMsg.reason !== "identity_bound" && deps?.runOmnichannelBotTurn) {
+        const startedAt = Date.now();
+        const chCfg = gw.findChannelConfig("telegram", chatId, topicId);
+        const botId = chCfg?.botId || "enterprise-group-bot";
+        const policy = getEnterpriseGovernanceStore().getBotRuntimePolicy(botId);
+        const epoch = gw.getSessionEpoch("telegram", chatId, topicId);
+        const sessionChannelId = `${chatId}${topicId ? ":" + topicId : ""}${epoch > 0 ? ":e" + epoch : ""}`;
         try {
-          const chCfg = gw.findChannelConfig("telegram", chatId, topicId);
-          const epoch = gw.getSessionEpoch("telegram", chatId, topicId);
-          const sessionChannelId = `${chatId}${topicId ? ":" + topicId : ""}${epoch > 0 ? ":e" + epoch : ""}`;
-          const aiReply = await deps.runOmnichannelBotTurn({
-            botId: chCfg?.botId || "enterprise-group-bot",
-            platform: "telegram",
-            channelGroupId: sessionChannelId,
-            senderEmail: resMsg.senderEmail,
-            senderName: body.message?.from?.first_name || body.message?.from?.username || fromId,
-            text: resMsg.sanitizedInboundText,
-            effectiveTier: resMsg.effectiveTier,
+          const aiReply = await enqueueInLane("realtime_chat", () =>
+            deps.runOmnichannelBotTurn!({
+              botId,
+              platform: "telegram",
+              channelGroupId: sessionChannelId,
+              senderEmail: resMsg.senderEmail,
+              senderName: body.message?.from?.first_name || body.message?.from?.username || fromId,
+              text: resMsg.sanitizedInboundText,
+              effectiveTier: resMsg.effectiveTier,
+            }),
+          );
+          recordExecutionTrace({
+            sessionId: `tg:${sessionChannelId}`,
+            userId: resMsg.senderEmail || fromId,
+            botId,
+            modelProvider: "omnichannel-runtime",
+            reasoningEffort: policy.reasoningEffort ?? "medium",
+            stages: ["Context", "Prompt/Policy", "Think", "Outbound DLP"],
+            tokenCount: Math.ceil((resMsg.sanitizedInboundText.length + (aiReply?.length ?? 0)) / 4),
+            durationMs: Date.now() - startedAt,
+            toolsInvoked: [],
           });
           if (aiReply && aiReply.trim()) {
             const gov = getEnterpriseGovernanceStore().getState();
@@ -266,18 +282,34 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       });
       let finalReply = resMsg.outboundReply;
       if (resMsg.allowed && resMsg.reason !== "identity_bound" && deps?.runOmnichannelBotTurn) {
+        const startedAt = Date.now();
+        const chCfg = gw.findChannelConfig("zalo", groupId);
+        const botId = chCfg?.botId || "enterprise-group-bot";
+        const policy = getEnterpriseGovernanceStore().getBotRuntimePolicy(botId);
+        const epoch = gw.getSessionEpoch("zalo", groupId);
+        const sessionChannelId = `${groupId}${epoch > 0 ? ":e" + epoch : ""}`;
         try {
-          const chCfg = gw.findChannelConfig("zalo", groupId);
-          const epoch = gw.getSessionEpoch("zalo", groupId);
-          const sessionChannelId = `${groupId}${epoch > 0 ? ":e" + epoch : ""}`;
-          const aiReply = await deps.runOmnichannelBotTurn({
-            botId: chCfg?.botId || "enterprise-group-bot",
-            platform: "zalo",
-            channelGroupId: sessionChannelId,
-            senderEmail: resMsg.senderEmail,
-            senderName: body.fromName || fromId,
-            text: resMsg.sanitizedInboundText,
-            effectiveTier: resMsg.effectiveTier,
+          const aiReply = await enqueueInLane("realtime_chat", () =>
+            deps.runOmnichannelBotTurn!({
+              botId,
+              platform: "zalo",
+              channelGroupId: sessionChannelId,
+              senderEmail: resMsg.senderEmail,
+              senderName: body.fromName || fromId,
+              text: resMsg.sanitizedInboundText,
+              effectiveTier: resMsg.effectiveTier,
+            }),
+          );
+          recordExecutionTrace({
+            sessionId: `zalo:${sessionChannelId}`,
+            userId: resMsg.senderEmail || fromId,
+            botId,
+            modelProvider: "omnichannel-runtime",
+            reasoningEffort: policy.reasoningEffort ?? "medium",
+            stages: ["Context", "Prompt/Policy", "Think", "Outbound DLP"],
+            tokenCount: Math.ceil((resMsg.sanitizedInboundText.length + (aiReply?.length ?? 0)) / 4),
+            durationMs: Date.now() - startedAt,
+            toolsInvoked: [],
           });
           if (aiReply && aiReply.trim()) {
             const gov = getEnterpriseGovernanceStore().getState();
@@ -1526,7 +1558,14 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         assignedBotId?: string;
       };
       const rawJson = JSON.stringify(body ?? {});
-      const secret = process.env.RAI2_WEBHOOK_SECRET || process.env.OMB_SESSION_SECRET || "rai2-webhook-default-secret";
+      const secret =
+        getEnterpriseSovereigntyManager().unsealTenantSecret("default", "webhook_ingest_secret") ||
+        process.env.RAI2_WEBHOOK_SECRET ||
+        process.env.OMB_SESSION_SECRET ||
+        "";
+      if (!secret) {
+        return json(res, 403, { error: "webhook_ingest_secret_not_configured" });
+      }
       const sigHeader = String(req.headers["x-webhook-signature"] ?? "");
       const secHeader = String(req.headers["x-webhook-secret"] ?? "");
       let verified = false;
@@ -1551,6 +1590,11 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         }
         if (webhookIngestReplay.size > 2000) webhookIngestReplay.clear();
         webhookIngestReplay.add(idempKey);
+      }
+      const injTitle = scanPromptInjection(body.title ?? "", { mode: "block", isExternalGuest: true, auditActor: `webhook:${body.source || "external"}` });
+      const injDesc = scanPromptInjection(body.description ?? "", { mode: "block", isExternalGuest: true, auditActor: `webhook:${body.source || "external"}` });
+      if (injTitle.blocked || injDesc.blocked) {
+        return json(res, 400, { error: "prompt_injection_blocked" });
       }
       const task = getEnterpriseTeamOrchestrator().createTask(
         {
@@ -1608,6 +1652,7 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
     if (method === "POST" && path === "/api/enterprise/tools/invoke") {
       if (!auth) return json(res, 401, { error: "unauthorized" });
       if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
       const body = (await readBody(req)) as { toolId?: string; payload?: Record<string, unknown> };
       if (!body.toolId?.trim()) return json(res, 400, { error: "toolId is required" });
       const actor = (auth.kind === "session" ? auth.session.email : undefined) || "employee";
@@ -1617,6 +1662,37 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         payload: body.payload,
       });
       return json(res, out.ok ? 200 : 400, out);
+    }
+
+    if (method === "DELETE" && path.startsWith("/api/enterprise/tools/")) {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const toolId = decodeURIComponent(path.slice("/api/enterprise/tools/".length)).trim();
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const deleted = getEnterpriseToolsManager().deleteTool(toolId, actor);
+      if (!deleted) return json(res, 404, { error: "tool_not_found" });
+      return json(res, 200, { success: true, tools: getEnterpriseToolsManager().listToolsMasked() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/governance/bot-policy") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req)) as {
+        botId?: string;
+        reasoningEffort?: "low" | "medium" | "high";
+        fallbackEngineIds?: string[];
+      };
+      if (!body.botId?.trim()) return json(res, 400, { error: "botId is required" });
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const policy = getEnterpriseGovernanceStore().upsertBotRuntimePolicy(
+        {
+          botId: body.botId.trim(),
+          reasoningEffort: body.reasoningEffort,
+          fallbackEngineIds: body.fallbackEngineIds,
+        },
+        actor,
+      );
+      return json(res, 200, { success: true, policy });
     }
 
     if (method === "GET" && path === "/api/enterprise/traces") {

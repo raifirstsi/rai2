@@ -211,6 +211,14 @@ export class EnterpriseToolsManager {
       ? sealToolKey(input.apiKey.trim(), this.encKey)
       : existing?.sealedApiKey;
 
+    const FORBIDDEN_HEADERS = new Set(["host", "content-length", "connection", "transfer-encoding", "keep-alive", "upgrade"]);
+    const cleanHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(input.headers ?? existing?.headers ?? {})) {
+      if (!FORBIDDEN_HEADERS.has(k.trim().toLowerCase())) {
+        cleanHeaders[k.trim()] = String(v);
+      }
+    }
+
     const tool: EnterpriseCustomTool = {
       id,
       name: cleanName,
@@ -218,7 +226,7 @@ export class EnterpriseToolsManager {
       url: check.url!.toString(),
       method,
       timeoutMs,
-      headers: input.headers ?? existing?.headers ?? {},
+      headers: cleanHeaders,
       ...(sealedApiKey ? { sealedApiKey } : {}),
       authHeaderName: (input.authHeaderName ?? existing?.authHeaderName ?? "Authorization").trim() || "Authorization",
       enabled: input.enabled ?? existing?.enabled ?? true,
@@ -296,7 +304,30 @@ export class EnterpriseToolsManager {
         signal: AbortSignal.timeout(tool.timeoutMs),
         ...(tool.method !== "GET" && input.payload ? { body: JSON.stringify(input.payload) } : {}),
       });
-      const text = await resp.text();
+      const cl = Number(resp.headers?.get?.("content-length") ?? 0);
+      if (Number.isFinite(cl) && cl > 1_048_576) {
+        return { ok: false, error: "response_too_large_max_1mb" };
+      }
+      let text = "";
+      if (resp.body && typeof resp.body.getReader === "function") {
+        const reader = resp.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let totalBytes = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done || !value) break;
+          totalBytes += value.byteLength;
+          if (totalBytes > 65_536) {
+            chunks.push(value.slice(0, Math.max(0, 65_536 - (totalBytes - value.byteLength))));
+            try { await reader.cancel(); } catch {}
+            break;
+          }
+          chunks.push(value);
+        }
+        text = Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8");
+      } else {
+        text = (await resp.text()).slice(0, 65_536);
+      }
       let parsed: unknown = text.slice(0, 4000);
       try {
         parsed = JSON.parse(text);

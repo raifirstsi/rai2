@@ -12,6 +12,7 @@ import {
   resetExecutionTracesForTest,
   resolveModelFailoverChain,
 } from "./enterprise-governance.ts";
+import { getEnterpriseGovernanceStore } from "./enterprise-governance.ts";
 import { getEnterpriseSovereigntyManager } from "./enterprise-sovereignty.ts";
 
 describe("Enterprise Stage 4: Scheduler Lanes, Failover, PruneStage & CEO Console", () => {
@@ -80,5 +81,16 @@ describe("Enterprise Stage 4: Scheduler Lanes, Failover, PruneStage & CEO Consol
     expect(snap.runtimeHealth.diskFreeGb).toBeGreaterThanOrEqual(0);
     expect(Array.isArray(snap.activityLog)).toBe(true);
     expect(snap.recentTraces.length).toBe(1);
+  });
+
+  it("persists per-bot reasoningEffort and fallbackEngineIds in governance store", () => {
+    const gov = getEnterpriseGovernanceStore();
+    const policy = gov.upsertBotRuntimePolicy({
+      botId: "bot-cskh",
+      reasoningEffort: "low",
+      fallbackEngineIds: ["ollama-local", "openai-mini"],
+    });
+    expect(policy.reasoningEffort).toBe("low");
+    expect(gov.getBotRuntimePolicy("bot-cskh").fallbackEngineIds).toEqual(["ollama-local", "openai-mini"]);
   });
 });

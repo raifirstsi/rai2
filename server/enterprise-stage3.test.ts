@@ -88,4 +88,36 @@ describe("Enterprise Stage 3: Prompt Injection, Anti-SSRF & Custom API Tools", (
     const sig = createHmac("sha256", "sec").update("{}").digest("hex");
     expect(sig.length).toBe(64);
   });
+
+  it("strips forbidden Host header and caps oversized response body at 64KB", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-tools-cap-"));
+    dirs.push(dir);
+    const mgr = new EnterpriseToolsManager(dir);
+    const publicDns = async () => [{ address: "93.184.216.34" }];
+    const tool = await mgr.upsertTool(
+      {
+        name: "CRM Safe",
+        url: "https://crm.example.com/api",
+        headers: { Host: "169.254.169.254", "X-Custom": "ok" },
+      },
+      "admin",
+      publicDns,
+    );
+    let sentHeaders: Record<string, string> = {};
+    const hugeBody = "A".repeat(200_000);
+    const out = await mgr.invokeTool(
+      { toolId: tool.id, actorIdentifier: "admin" },
+      {
+        dnsLookup: publicDns,
+        fetchImpl: (async (_url, init) => {
+          sentHeaders = (init?.headers as Record<string, string>) ?? {};
+          return new Response(hugeBody, { status: 200 });
+        }) as typeof fetch,
+      },
+    );
+    expect(out.ok).toBe(true);
+    expect(sentHeaders.Host).toBeUndefined();
+    expect(sentHeaders["X-Custom"]).toBe("ok");
+    expect(String(out.body).length).toBeLessThanOrEqual(4000);
+  });
 });

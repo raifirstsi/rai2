@@ -67,6 +67,17 @@ interface CeoConsoleSnap {
     ramUsedPct: number;
   };
   activityLog?: Array<{ ts: number; actor: string; action: string; summaryVi: string }>;
+  recentTraces?: Array<{
+    id: string;
+    ts: number;
+    botId: string;
+    modelProvider: string;
+    reasoningEffort: string;
+    durationMs: number;
+    tokenCount: number;
+    stages: string[];
+    blockedReason?: string;
+  }>;
 }
 
 function triggerDownload(filename: string, content: BlobPart, mime: string) {
@@ -88,6 +99,10 @@ export function EnterpriseCeoConsolePanel() {
 
   const [secretName, setSecretName] = useState("");
   const [secretValue, setSecretValue] = useState("");
+  const [tools, setTools] = useState<Array<{ id: string; name: string; url: string; method: string; hasApiKey: boolean; apiKeyMasked: string }>>([]);
+  const [toolName, setToolName] = useState("");
+  const [toolUrl, setToolUrl] = useState("");
+  const [toolKey, setToolKey] = useState("");
 
   const loadConsole = useCallback(async () => {
     try {
@@ -102,6 +117,13 @@ export function EnterpriseCeoConsolePanel() {
         return;
       }
       setSnap(data.console);
+      try {
+        const tResp = await fetch("/api/enterprise/tools");
+        if (tResp.ok) {
+          const tData = (await tResp.json()) as { tools?: Array<{ id: string; name: string; url: string; method: string; hasApiKey: boolean; apiKeyMasked: string }> };
+          if (tData.tools) setTools(tData.tools);
+        }
+      } catch {}
     } catch {
       setErr("Lỗi kết nối máy chủ.");
     }
@@ -204,6 +226,50 @@ export function EnterpriseCeoConsolePanel() {
       setErr("Tệp JSON không đúng định dạng .rai2enc.json.");
     } finally {
       e.target.value = "";
+      setBusy(false);
+    }
+  };
+
+  const handleCreateTool = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!toolName.trim() || !toolUrl.trim()) return;
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const resp = await fetch("/api/enterprise/tools", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: toolName, url: toolUrl, method: "POST", apiKey: toolKey || undefined }),
+      });
+      const data = (await resp.json()) as { tools?: typeof tools; error?: string };
+      if (!resp.ok) {
+        setErr(data.error || "Không thể lưu công cụ API (kiểm tra HTTPS & Anti-SSRF).");
+        return;
+      }
+      if (data.tools) setTools(data.tools);
+      setToolName("");
+      setToolUrl("");
+      setToolKey("");
+      setMsg("Đã mã hóa API Key (DEK) và lưu công cụ ngoài an toàn.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteTool = async (id: string) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const resp = await fetch(`/api/enterprise/tools/${encodeURIComponent(id)}`, { method: "DELETE" });
+      const data = (await resp.json()) as { tools?: typeof tools; error?: string };
+      if (!resp.ok) {
+        setErr(data.error || "Không thể xóa công cụ.");
+        return;
+      }
+      if (data.tools) setTools(data.tools);
+      setMsg("Đã xóa công cụ ngoài.");
+    } finally {
       setBusy(false);
     }
   };
@@ -402,6 +468,40 @@ export function EnterpriseCeoConsolePanel() {
               ))}
             </div>
           )}
+
+          {(snap.recentTraces?.length ?? 0) > 0 && (
+            <div className="rounded-xl border border-hairline/40 bg-card p-3 text-xs space-y-1.5">
+              <div className="font-medium text-ink">Structured Execution Traces (20 lượt gần nhất)</div>
+              {snap.recentTraces?.slice(0, 6).map((tr) => (
+                <div key={tr.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline/30 pt-1 text-[11px]">
+                  <span className="text-ink">
+                    <strong>{tr.botId}</strong> · {tr.modelProvider} ({tr.reasoningEffort}) · {tr.stages.join(" → ")}
+                  </span>
+                  <span className="text-ink-tertiary">{tr.durationMs}ms · {tr.tokenCount} tok{tr.blockedReason ? ` · ⛔ ${tr.blockedReason}` : ""}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="rounded-xl border border-hairline/40 bg-card p-3 text-xs space-y-2">
+            <div className="font-medium text-ink">Kết nối Phần mềm Ngoài (Custom API Tool · DEK + Anti-SSRF)</div>
+            <form onSubmit={(e) => void handleCreateTool(e)} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+              <input value={toolName} onChange={(e) => setToolName(e.target.value)} placeholder="Tên (VD: KiotViet Sync)" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+              <input value={toolUrl} onChange={(e) => setToolUrl(e.target.value)} placeholder="URL HTTPS (https://api...)" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+              <input type="password" value={toolKey} onChange={(e) => setToolKey(e.target.value)} placeholder="API Key (mã hóa DEK)" className="rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 text-ink" />
+              <button type="submit" disabled={busy || !toolName.trim() || !toolUrl.trim()} className="rounded-lg bg-accent px-3 py-1.5 font-medium text-white disabled:opacity-50">Thêm công cụ</button>
+            </form>
+            {tools.length > 0 && (
+              <div className="space-y-1">
+                {tools.map((t) => (
+                  <div key={t.id} className="flex items-center justify-between gap-2 border-t border-hairline/30 pt-1 text-[11px]">
+                    <span className="text-ink"><strong>{t.name}</strong> ({t.method}) · <code>{t.url}</code> · Key: {t.hasApiKey ? t.apiKeyMasked : "không"}</span>
+                    <button type="button" disabled={busy} onClick={() => void handleDeleteTool(t.id)} className="text-rose-600 hover:underline">Xóa</button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           <div className="rounded-xl border border-hairline/40 bg-card p-3 text-xs space-y-2">
             <div className="flex items-center gap-1.5 font-medium text-ink">

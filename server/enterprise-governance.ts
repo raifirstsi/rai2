@@ -17,6 +17,7 @@ export interface EnterpriseConstitution {
   localLlmEngineHint: string;
   dlpEnabled: boolean;
   censorshipEnabled: boolean;
+  fallbackEngineIds?: string[];
   updatedAt: number;
 }
 
@@ -41,6 +42,7 @@ export interface EnterpriseGovernanceState {
   constitution: EnterpriseConstitution;
   employees: Record<string, EmployeeGovernanceProfile>;
   zoneDataTiers: Record<string, DataClassificationTier>;
+  botPolicies?: Record<string, BotRuntimePolicy>;
   updatedAt: number;
 }
 
@@ -210,6 +212,36 @@ export class EnterpriseGovernanceStore {
     const tmp = `${this.filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
     writeFileSync(tmp, JSON.stringify(this.state, null, 2), "utf8");
     renameSync(tmp, this.filePath);
+  }
+
+  public upsertBotRuntimePolicy(
+    input: { botId: string; reasoningEffort?: ReasoningEffort; fallbackEngineIds?: string[] },
+    actor = "admin",
+  ): BotRuntimePolicy {
+    const id = input.botId.trim();
+    if (!id) throw new Error("botId_required");
+    this.state.botPolicies = this.state.botPolicies ?? {};
+    const prev = this.state.botPolicies[id];
+    const policy: BotRuntimePolicy = {
+      botId: id,
+      reasoningEffort: input.reasoningEffort ?? prev?.reasoningEffort ?? "medium",
+      fallbackEngineIds: Array.isArray(input.fallbackEngineIds)
+        ? input.fallbackEngineIds.map((s) => s.trim()).filter(Boolean).slice(0, 8)
+        : prev?.fallbackEngineIds ?? [],
+    };
+    this.state.botPolicies[id] = policy;
+    this.state.updatedAt = Date.now();
+    this.saveToDisk();
+    getWorkspaceAuditLedger().append("default", actor, "enterprise.bot_policy_updated", {
+      botId: id,
+      reasoningEffort: policy.reasoningEffort,
+    });
+    return structuredClone(policy);
+  }
+
+  public getBotRuntimePolicy(botId: string): BotRuntimePolicy {
+    const p = this.state.botPolicies?.[botId.trim()];
+    return p ?? { botId: botId.trim(), reasoningEffort: "medium", fallbackEngineIds: this.state.constitution.fallbackEngineIds ?? [] };
   }
 
   public getState(): EnterpriseGovernanceState {
