@@ -140,6 +140,7 @@ describe("Enterprise Stage 5: 3-Tier SQLite FTS5 Memory & Safe Document Upload",
       buffer: Buffer.from("Nội dung SOP hợp lệ", "utf8"),
       zone: "sales",
     });
+    expect(idx.listUploadedDocuments("all")).toHaveLength(1);
     const docs = idx.listUploadedDocuments("sales");
     expect(docs).toHaveLength(1);
     expect(docs[0]?.sourceFile).not.toContain("..");

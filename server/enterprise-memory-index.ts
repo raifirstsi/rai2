@@ -507,7 +507,7 @@ export class EnterpriseMemoryIndex {
       created_at: number;
     }>;
     return rows
-      .filter((r) => matchesZone(r.zone, zone))
+      .filter((r) => !zone || zone === "all" || matchesZone(r.zone, zone))
       .map((r) => ({
         docId: r.doc_id,
         title: r.title,
