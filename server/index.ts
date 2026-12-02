@@ -326,7 +326,8 @@ import { createStopLineRoutes } from "./routes/stop-line.ts"; import { createAge
 import { createVirtualTablesRoutes } from "./routes/virtual-tables-routes.ts"; import { createSprint4Routes } from "./routes/sprint4-routes.ts"; import { createSprint5Routes } from "./routes/sprint5-routes.ts"; import { createEnterpriseStateRoutes } from "./routes/enterprise-state-routes.ts";
 import { applyEnterpriseInboundDlp, applyEnterpriseOutboundDlp, autoExecuteEnterpriseToolsFromBotReply, autoProposeDecisionFromBotReply, autoProposeKnowledgeFromBotReply, autoHandleTeamTagsFromBotReply, autoRecordBusinessPulseFromBotReply, buildEnterprisePromptSection, checkEmployeeTurnAccess, checkEnterpriseTurnPolicy, checkServerMarginGuard, isEnterpriseRuntimeBot, screenEnterpriseInboundPrompt, stripEnterpriseControlTags } from "./enterprise-runtime-hooks.ts"; import { recordExecutionTrace } from "./enterprise-governance.ts";
 const enterpriseWebTurnStartedAt = new Map<string, number>(); import { getPulseScheduler } from "./pulse-scheduler.ts";
-import { getEnterpriseTeamOrchestrator } from "./enterprise-team.ts"; import { getBudgetGuard } from "./budget-guard.ts"; import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts"; import { RunReaper } from "./agent/reaper.ts"; import { configureRai2Entitlement, getRai2EntitlementSnapshot, refreshRai2Entitlement } from "./rai2-entitlement.ts"; import { decideRoomResponder } from "./decider/room-routing.ts"; import { roomRoutingInput } from "./host/room-routing-input.ts";
+import { getEnterpriseTeamOrchestrator } from "./enterprise-team.ts";
+import { getEnterpriseChatCommandEngine } from "./enterprise-chat-commands.ts"; import { getBudgetGuard } from "./budget-guard.ts"; import { getWorkspaceAuditLedger } from "./agent/merkle-audit.ts"; import { RunReaper } from "./agent/reaper.ts"; import { configureRai2Entitlement, getRai2EntitlementSnapshot, refreshRai2Entitlement } from "./rai2-entitlement.ts"; import { decideRoomResponder } from "./decider/room-routing.ts"; import { roomRoutingInput } from "./host/room-routing-input.ts";
 import { createLiveSession, liveAttachUrl, liveHistoryFrom, LiveSessionError, type LiveBot, type LiveHistoryMessage } from "./live-call.ts";
 import { LiveCallController, LiveCallSignedOutError, openLiveSocket } from "./live-call-controller.ts";
 import { liveCallSettings, liveSettingsFor, liveSettingsForClient, saveLiveSettings } from "./live-settings.ts"; import { azureLiveCallRefusal, liveScopeRefusal } from "./live-access.ts";
@@ -12286,6 +12287,7 @@ const cloudMoveRoutes = createCloudMoveRoutes();
 
 // `workspaceAccess` is assigned at boot, after this line: read it per request.
 ROUTES.push(createHostedSlackRoutes({ bot: (id) => store.bot(id), hostedReady: () => Boolean(workspaceAccess) && entitled("admin") })); ROUTES.push(createVirtualTablesRoutes()); ROUTES.push(createSprint4Routes()); ROUTES.push(createSprint5Routes()); ROUTES.push(createEnterpriseStateRoutes({
+  defaultBot: () => (store.bots[0] ? { id: store.bots[0].id, name: store.bots[0].name } : null),
   provisionPersonalBot: ({ email, name, zone, botName, namespace }) => {
     try {
       const bot = store.createBot({
@@ -12490,23 +12492,24 @@ ROUTES.push(createBotSkillsRoutes({ store, cfg, listBotSkills, readBotSkillFile,
 ROUTES.push(createEmailRoutes({ service: emailService }));
 async function dispatchZaloOutbound(workspaceId: string, toId: string, messageText: string): Promise<void> {
   const CHUNK_LIMIT = 1800;
-  if (messageText.length <= CHUNK_LIMIT) {
-    await fetch("http://127.0.0.1:18789/send-message", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workspaceId, toId, text: messageText }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    return;
-  }
-  for (let offset = 0; offset < messageText.length; offset += CHUNK_LIMIT) {
-    const chunk = messageText.slice(offset, offset + CHUNK_LIMIT);
-    await fetch("http://127.0.0.1:18789/send-message", {
+  const sendOne = async (chunk: string) => {
+    const res = await fetch("http://127.0.0.1:18789/send-message", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ workspaceId, toId, text: chunk }),
       signal: AbortSignal.timeout(10_000),
     });
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      throw new Error(`zalo_gateway_http_${res.status}: ${errBody.slice(0, 160)}`);
+    }
+  };
+  if (messageText.length <= CHUNK_LIMIT) {
+    await sendOne(messageText);
+    return;
+  }
+  for (let offset = 0; offset < messageText.length; offset += CHUNK_LIMIT) {
+    await sendOne(messageText.slice(offset, offset + CHUNK_LIMIT));
     if (offset + CHUNK_LIMIT < messageText.length) {
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
@@ -12538,6 +12541,47 @@ ROUTES.push(createZaloRoutes({
     if (!targetBot) return;
     const author = senderName ? `${senderName} (${senderId})` : senderId;
     const targetWs = wsId || process.env.OMB_SIGNIN_TENANT_SLUG || basename(dirname(DATA_DIR)) || "default";
+    if (getRai2EntitlementSnapshot().enterpriseAccess) {
+      const cmdRes = getEnterpriseChatCommandEngine().handleMessage(
+        text,
+        {
+          channel: "zalo_personal",
+          externalUserId: senderId,
+          displayName: senderName || senderId,
+          workspaceId: targetWs,
+        },
+        {
+          defaultBot: () => ({ id: targetBot.id, name: targetBot.name }),
+          provisionPersonalBot: ({ email, name, zone, botName, namespace }) => {
+            try {
+              const bot = store.createBot({
+                name: botName,
+                title: `Trợ lý AI riêng của ${name}`,
+                section: zone || "Trợ lý Cá Nhân",
+                visibility: { people: [email] },
+                soul: `Bạn là trợ lý AI riêng của ${name} (${email}). Tuân thủ Hiến pháp Doanh nghiệp và tách biệt namespace ${namespace}.`,
+              });
+              return { id: bot.id, name: bot.name };
+            } catch {
+              return null;
+            }
+          },
+          offboardPersonalBot: (id) => {
+            try {
+              store.patchBot(id, { visibility: "admins" });
+            } catch {}
+          },
+        },
+      );
+      if (cmdRes.handled) {
+        if (cmdRes.reply) {
+          void dispatchZaloOutbound(targetWs, senderId, cmdRes.reply).catch((err) => {
+            console.warn(`[zalo-personal] command reply failed for ${senderId}:`, err);
+          });
+        }
+        return;
+      }
+    }
     const prompt = `[Tin nhắn từ Zalo - ${author} | ws:${targetWs} | from:${senderId}]:\n${text}`;
     try {
       await startOrQueueDirectMessage(

@@ -18,6 +18,8 @@ import { getEnterpriseBrainStore, matchesZone, type KnowledgeKind, type Promotio
 import { getEnterpriseTeamOrchestrator, type DagAgentStepRunner, type DagWorkflowStep, type WorkItemStatus, type WorkPriority } from "../enterprise-team.ts";
 import { getEnterpriseOmnichannelGateway, type ChannelPlatform } from "../enterprise-omnichannel.ts";
 import { getEnterpriseSovereigntyManager } from "../enterprise-sovereignty.ts";
+import { getEnterpriseChatCommandEngine, type EnterpriseCommandCallbacks } from "../enterprise-chat-commands.ts";
+import { extractTextFromSetupUpload, listIndustryBlueprints, parseSetupDocumentToPlan, type BlueprintId } from "../enterprise-blueprints.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 function isSafeWebhookUrl(raw: string): URL | null {
@@ -59,6 +61,7 @@ export interface EnterpriseStateRouteDeps {
   resolveOpenAiKey?: () => { apiKey?: string; baseUrl?: string } | null;
   provisionPersonalBot?: (input: { email: string; name: string; zone?: string; botName: string; namespace: string }) => { id: string; name: string } | null;
   offboardPersonalBot?: (botId: string) => void;
+  defaultBot?: () => { id: string; name: string } | null;
   reactivatePersonalBot?: (botId: string, email: string) => void;
   runDagAgentStep?: DagAgentStepRunner;
   runOmnichannelBotTurn?: (opts: {
@@ -207,6 +210,28 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       }
       const msgId = body.message?.message_id !== undefined ? String(body.message.message_id) : undefined;
       const isReplyToBot = Boolean(body.message?.reply_to_message?.from?.is_bot);
+      const cmdEngineTg = getEnterpriseChatCommandEngine();
+      const tgCmd = cmdEngineTg.handleMessage(
+        text,
+        {
+          channel: "telegram_group",
+          externalUserId: fromId,
+          displayName: body.message?.from?.first_name || body.message?.from?.username || fromId,
+          groupId: chatId,
+          workspaceId: process.env.OMB_SIGNIN_TENANT_SLUG || "default",
+        },
+        {
+          provisionPersonalBot: deps?.provisionPersonalBot,
+          offboardPersonalBot: deps?.offboardPersonalBot,
+          defaultBot: deps?.defaultBot,
+        },
+      );
+      if (tgCmd.handled) {
+        if (tgCmd.reply && secCheck.telegramBotToken) {
+          void gw.dispatchTelegramReply(secCheck.telegramBotToken, chatId, tgCmd.reply, msgId, topicId);
+        }
+        return json(res, 200, { ok: true, commandHandled: true, blockedReason: tgCmd.blockedReason });
+      }
       const resMsg = gw.processInboundMessage({
         platform: "telegram",
         channelGroupId: chatId,
@@ -308,13 +333,45 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       const remoteAddr = req.socket?.remoteAddress || "";
       const isLoopback = remoteAddr === "127.0.0.1" || remoteAddr === "::1" || remoteAddr === "::ffff:127.0.0.1";
       const chForSec = gw.findChannelConfig("zalo", groupId);
+      const cmdEngineZalo = getEnterpriseChatCommandEngine();
       const allowLoopbackDefault = isLoopback && chForSec && !chForSec.webhookSecret;
-      if (!secCheck.ok && !allowLoopbackDefault) {
+      const allowLoopbackUnboundControl =
+        isLoopback && !chForSec && cmdEngineZalo.looksLikeGroupControlCommand(text);
+      if (!secCheck.ok && !allowLoopbackDefault && !allowLoopbackUnboundControl) {
         return json(res, 403, { error: "invalid_zalo_webhook_secret" });
       }
       const updateKey = body.updateId !== undefined ? `zalo:${groupId}:${body.updateId}` : undefined;
       if (!gw.claimWebhookUpdateOnce(updateKey)) {
         return json(res, 200, { ok: true, duplicate: true });
+      }
+      const zaloCmd = cmdEngineZalo.handleMessage(
+        text,
+        {
+          channel: "zalo_group",
+          externalUserId: fromId,
+          displayName: body.fromName || fromId,
+          groupId,
+          workspaceId: body.workspaceId || process.env.OMB_SIGNIN_TENANT_SLUG || "default",
+        },
+        {
+          provisionPersonalBot: deps?.provisionPersonalBot,
+          offboardPersonalBot: deps?.offboardPersonalBot,
+          defaultBot: deps?.defaultBot,
+        },
+      );
+      if (zaloCmd.handled) {
+        if (zaloCmd.reply) {
+          void gw.dispatchZaloReply(
+            body.workspaceId || process.env.OMB_SIGNIN_TENANT_SLUG || "default",
+            groupId,
+            zaloCmd.reply,
+            "group",
+          );
+        }
+        return json(res, 200, { ok: true, commandHandled: true, blockedReason: zaloCmd.blockedReason });
+      }
+      if (!chForSec) {
+        return json(res, 200, { ok: true, ignored: "unbound_group" });
       }
       const resMsg = gw.processInboundMessage({
         platform: "zalo",
@@ -1978,6 +2035,203 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         return json(res, 200, { format: "encrypted", package: bundle.encryptedBackupPackage });
       }
       return json(res, 200, { format: "json", bundle: bundle.jsonBundle });
+    }
+
+
+    // === ZERO-FRICTION CONVERSATIONAL ENTERPRISE & CEO COMMAND ROUTES ===
+    const cmdCallbacks: EnterpriseCommandCallbacks = {
+      provisionPersonalBot: deps?.provisionPersonalBot,
+      offboardPersonalBot: deps?.offboardPersonalBot,
+      defaultBot: deps?.defaultBot,
+    };
+
+    if (method === "GET" && path === "/api/enterprise/ceo-owner") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      return json(res, 200, { owner: getEnterpriseChatCommandEngine().getCeoOwnerPublic() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/ceo-owner") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req, 16_384)) as {
+        ceoEmail?: string;
+        ceoName?: string;
+        ceoZaloUid?: string | null;
+        ceoZaloPhone?: string | null;
+        ceoTelegramUid?: string | null;
+      };
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      getEnterpriseChatCommandEngine().updateCeoOwner(body || {}, actor);
+      return json(res, 200, { ok: true, owner: getEnterpriseChatCommandEngine().getCeoOwnerPublic() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/ceo-owner/otp") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req, 8_192)) as { channel?: "zalo" | "telegram" };
+      const channel = body?.channel === "telegram" ? "telegram" : "zalo";
+      const actor = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const challenge = getEnterpriseChatCommandEngine().issueCeoOtp(channel, actor);
+      return json(res, 200, { ok: true, challenge });
+    }
+
+    if (method === "GET" && path === "/api/enterprise/blueprints") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      return json(res, 200, { blueprints: listIndustryBlueprints() });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/blueprints/prepare") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req, 256_000)) as {
+        blueprintId?: BlueprintId;
+        companyName?: string;
+        ceoEmail?: string;
+        ceoPhone?: string;
+        minMarginPercent?: number;
+        monthlyBudgetCapUsd?: number;
+        selectedZones?: string[];
+        employees?: Array<{ email: string; name: string; role: EmployeeRole; zone: string }>;
+        setupDocFilename?: string;
+        setupDocText?: string;
+      };
+      const blueprintId: BlueprintId =
+        body?.blueprintId && ["pharma_healthcare", "ecommerce_retail", "b2b_agency", "sme_standard"].includes(body.blueprintId)
+          ? body.blueprintId
+          : "sme_standard";
+      const bp = listIndustryBlueprints().find((b) => b.id === blueprintId)!;
+      const actorEmail = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const zones = Array.isArray(body?.selectedZones) && body.selectedZones.length > 0 ? body.selectedZones : bp.zones;
+      const empCount = Array.isArray(body?.employees) ? body.employees.length : 0;
+      const action = getEnterpriseChatCommandEngine().createPendingAction(
+        { channel: "web", isWebAdmin: true, email: actorEmail, displayName: actorEmail },
+        {
+          kind: "apply_blueprint",
+          title: `Áp dụng bộ mẫu "${bp.name}"${body?.companyName ? ` cho ${body.companyName}` : ""}`,
+          summaryLines: [
+            `Phòng ban kích hoạt: ${zones.join(", ")}`,
+            `Bảo mật DLP: BẬT sẵn (${bp.forbiddenTopics.length} chủ đề cấm)`,
+            `Ngưỡng Margin Guard: ${body?.minMarginPercent ?? bp.minMarginPercent}% | Ngân sách AI: $${body?.monthlyBudgetCapUsd ?? bp.monthlyBudgetCapUsd}/tháng`,
+            `Tạo hồ sơ trợ lý phòng ban, lịch nhắc định kỳ${empCount > 0 ? ` và cấp quyền ${empCount} nhân sự` : ""}${body?.setupDocText ? " + nạp hồ sơ vào Trí nhớ Doanh nghiệp" : ""}.`,
+          ],
+          payload: {
+            blueprintId,
+            companyName: body?.companyName,
+            ceoEmail: body?.ceoEmail || actorEmail,
+            ceoPhone: body?.ceoPhone,
+            minMarginPercent: body?.minMarginPercent ?? bp.minMarginPercent,
+            monthlyBudgetCapUsd: body?.monthlyBudgetCapUsd ?? bp.monthlyBudgetCapUsd,
+            selectedZones: zones,
+            employees: Array.isArray(body?.employees) ? body.employees.slice(0, 30) : [],
+            setupDocFilename: body?.setupDocFilename,
+            setupDocText: body?.setupDocText,
+          },
+        },
+      );
+      return json(res, 200, { ok: true, pendingAction: action });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/blueprints/parse-file") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req, 12_582_912)) as {
+        filename?: string;
+        contentBase64?: string;
+        contentText?: string;
+      };
+      if (!body?.filename?.trim() || (!body.contentBase64 && !body.contentText)) {
+        return json(res, 400, { error: "filename and contentBase64 or contentText are required" });
+      }
+      const buf = body.contentBase64
+        ? Buffer.from(body.contentBase64, "base64")
+        : Buffer.from(body.contentText || "", "utf8");
+      const rawText = extractTextFromSetupUpload(body.filename.trim(), buf);
+      if (!rawText || rawText.trim().length < 10) {
+        return json(res, 400, { error: "Không đọc được nội dung văn bản từ tệp tải lên." });
+      }
+      const plan = parseSetupDocumentToPlan(body.filename.trim(), rawText);
+      const actorEmail = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const action = getEnterpriseChatCommandEngine().createPendingAction(
+        { channel: "web", isWebAdmin: true, email: actorEmail, displayName: actorEmail },
+        {
+          kind: "apply_blueprint",
+          title: `Thiết lập tự động từ tệp "${body.filename.trim()}"`,
+          summaryLines: [
+            `Công ty nhận diện: ${plan.companyName || "(chưa ghi rõ)"} | Mẫu đề xuất: ${plan.suggestedBlueprintName}`,
+            `Nhân sự phát hiện: ${plan.employees.length} tài khoản | Margin Guard: ${plan.minMarginPercent}% | Ngân sách: $${plan.monthlyBudgetCapUsd}/tháng`,
+            `Hồ sơ sẽ được tự động nạp vào Trí nhớ Doanh nghiệp (Knowledge Brain) sau khi xác nhận.`,
+          ],
+          payload: {
+            blueprintId: plan.suggestedBlueprintId,
+            companyName: plan.companyName,
+            ceoEmail: plan.ceoEmail || actorEmail,
+            ceoPhone: plan.ceoPhone,
+            minMarginPercent: plan.minMarginPercent,
+            monthlyBudgetCapUsd: plan.monthlyBudgetCapUsd,
+            employees: plan.employees,
+            setupDocFilename: body.filename.trim(),
+            setupDocText: rawText.slice(0, 120_000),
+          },
+        },
+      );
+      return json(res, 200, { ok: true, plan, pendingAction: action });
+    }
+
+    if (method === "GET" && path === "/api/enterprise/chat-commands/pending") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const actorEmail = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const pending = getEnterpriseChatCommandEngine().listPendingActions({
+        channel: "web",
+        isWebAdmin: true,
+        email: actorEmail,
+      });
+      return json(res, 200, { pending });
+    }
+
+    if (method === "POST" && path === "/api/enterprise/chat-commands/execute") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req, 32_768)) as { text?: string };
+      if (!body?.text?.trim()) return json(res, 400, { error: "text is required" });
+      const actorEmail = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const result = getEnterpriseChatCommandEngine().handleMessage(
+        body.text.trim(),
+        { channel: "web", isWebAdmin: true, email: actorEmail, displayName: actorEmail },
+        cmdCallbacks,
+      );
+      return json(res, 200, result);
+    }
+
+    if (method === "POST" && path === "/api/enterprise/chat-commands/confirm") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req, 8_192)) as { actionId?: string };
+      if (!body?.actionId?.trim()) return json(res, 400, { error: "actionId is required" });
+      const actorEmail = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const result = getEnterpriseChatCommandEngine().confirmPendingAction(
+        body.actionId.trim(),
+        { channel: "web", isWebAdmin: true, email: actorEmail, displayName: actorEmail },
+        cmdCallbacks,
+      );
+      return json(res, result.blockedReason ? 400 : 200, result);
+    }
+
+    if (method === "POST" && path === "/api/enterprise/chat-commands/cancel") {
+      if (!auth || !auth.scopes.includes("admin")) return json(res, 403, { error: "admin scope required" });
+      if (requireEnterpriseVip(res, json)) return;
+      const body = (await readBody(req, 8_192)) as { actionId?: string };
+      if (!body?.actionId?.trim()) return json(res, 400, { error: "actionId is required" });
+      const actorEmail = (auth.kind === "session" ? auth.session.email : undefined) || "admin";
+      const result = getEnterpriseChatCommandEngine().cancelPendingAction(body.actionId.trim(), {
+        channel: "web",
+        isWebAdmin: true,
+        email: actorEmail,
+        displayName: actorEmail,
+      });
+      return json(res, result.blockedReason ? 400 : 200, result);
     }
 
     return PASS;

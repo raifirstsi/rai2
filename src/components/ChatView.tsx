@@ -11,6 +11,7 @@ import { isMarginGuardAlert } from "@/lib/margin-guard";
 import { MarginGuardChatCard } from "./MarginGuardChatCard";
 import { MarginGuardModal } from "./MarginGuardModal";
 import { AgenticOsPanel } from "./AgenticOsPanel";
+import { EnterpriseCeoCommandBar } from "./EnterpriseCeoCommandBar";
 import { TourGuideToggleButton } from "./Rai2QuickTour";
 import { useRai2Mode } from "@/lib/rai2-mode";
 import { copyText } from "@/lib/copy-text";
@@ -1495,6 +1496,12 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
       {canWrite === false ? (
         <NewConversationInstead bot={bot} onNew={() => dispatch({ type: "newTask", botId: bot.id })} />
       ) : (
+      <>
+      {rai2EnterpriseActive && (
+        <EnterpriseCeoCommandBar
+          onInsertPrompt={(prompt) => appendComposerDraft(`bot:${bot.id}:${bot.threadId}`, prompt)}
+        />
+      )}
       <Composer
         key={bot.threadId}
         bot={profile}
@@ -1506,6 +1513,7 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
           ? () => setEditingId(lastTypedMessage.id)
           : undefined}
       />
+      </>
       )}
       {canWrite !== false && (
       <CitationSelectionToolbar
