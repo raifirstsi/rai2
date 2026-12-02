@@ -185,10 +185,13 @@ export function EnterpriseOmnichannelPanel() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ platform: p, groupId: gid, topicId: tid }),
       });
-      if (resp.ok) {
-        setMsg("Đã làm mới ngữ cảnh phiên chat.");
-        await loadOmni();
+      const data = (await resp.json()) as { error?: string };
+      if (!resp.ok) {
+        setErr(data.error || "Không thể làm mới ngữ cảnh.");
+        return;
       }
+      setMsg("Đã làm mới ngữ cảnh phiên chat.");
+      await loadOmni();
     } finally {
       setBusy(false);
     }

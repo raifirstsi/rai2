@@ -12,7 +12,8 @@ export type WorkItemStatus =
   | "approved"
   | "rejected"
   | "blocked"
-  | "completed";
+  | "completed"
+  | "cancelled";
 
 export type WorkPriority = "normal" | "high" | "urgent";
 
@@ -586,6 +587,41 @@ export class EnterpriseTeamOrchestrator {
         actor,
       ),
     );
+  }
+
+  public steerOrCancelTask(
+    taskId: string,
+    action: "steer" | "cancel",
+    note = "",
+    actor = "manager",
+  ): TeamWorkItem | null {
+    const existing = this.state.workItems[taskId];
+    if (!existing) return null;
+    const now = Date.now();
+    const cleanNote = scrubTeamText(note, actor).slice(0, 500);
+    const updated: TeamWorkItem =
+      action === "cancel"
+        ? {
+            ...existing,
+            status: "cancelled",
+            blockerReason: cleanNote || "Đã hủy tác vụ",
+            updatedAt: now,
+          }
+        : {
+            ...existing,
+            status: existing.status === "blocked" ? "in_progress" : existing.status,
+            ...(cleanNote ? { description: `${existing.description ? existing.description + "\n" : ""}[Điều hướng: ${cleanNote}]` } : {}),
+            updatedAt: now,
+          };
+    this.state.workItems[taskId] = updated;
+    this.rollupParentTaskProgress(updated.parentTaskId, actor);
+    this.state.updatedAt = now;
+    this.saveToDisk();
+    getWorkspaceAuditLedger().append("default", actor, action === "cancel" ? "enterprise.team_task_cancelled" : "enterprise.team_task_steered", {
+      taskId,
+      note: cleanNote,
+    });
+    return structuredClone(updated);
   }
 
   public updateTaskProgress(

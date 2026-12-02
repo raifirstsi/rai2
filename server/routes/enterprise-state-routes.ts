@@ -1037,6 +1037,23 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       return json(res, 200, { success: true, task, team: scopedTeam(ctx) });
     }
 
+    if (method === "POST" && path === "/api/enterprise/team/tasks/steer") {
+      if (!auth) return json(res, 401, { error: "unauthorized" });
+      if (requireEnterpriseVip(res, json)) return;
+      if (rejectOffboardedSession()) return;
+      const ctx = getTeamActor();
+      const body = (await readBody(req)) as { taskId?: string; action?: "steer" | "cancel"; note?: string };
+      if (!body.taskId || (body.action !== "steer" && body.action !== "cancel")) {
+        return json(res, 400, { error: "taskId and action (steer|cancel) are required" });
+      }
+      const orch = getEnterpriseTeamOrchestrator();
+      const target = orch.getState().workItems[body.taskId];
+      if (!target) return json(res, 404, { error: "task not found" });
+      if (!hasZoneAccess(ctx, target.zone)) return json(res, 403, { error: "cross_zone_denied" });
+      const updated = orch.steerOrCancelTask(body.taskId, body.action, body.note ?? "", ctx.actor);
+      return json(res, 200, { success: true, task: updated, team: scopedTeam(ctx) });
+    }
+
     if (method === "POST" && path === "/api/enterprise/team/tasks/review") {
       if (!auth) return json(res, 401, { error: "unauthorized" });
       if (requireEnterpriseVip(res, json)) return;
@@ -1313,6 +1330,8 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       const body = (await readBody(req)) as {
         platform?: ChannelPlatform;
         channelGroupId?: string;
+        topicId?: string;
+        isReplyToBot?: boolean;
         externalUserId?: string;
         externalDisplayName?: string;
         messageText?: string;
@@ -1325,6 +1344,8 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
       const result = getEnterpriseOmnichannelGateway().processInboundMessage({
         platform: body.platform,
         channelGroupId: body.channelGroupId,
+        topicId: body.topicId,
+        isReplyToBot: Boolean(body.isReplyToBot),
         externalUserId: body.externalUserId,
         externalDisplayName: body.externalDisplayName,
         messageText: body.messageText,

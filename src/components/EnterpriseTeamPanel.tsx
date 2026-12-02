@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, BellRing, CheckCircle2, GitBranch, Play, Plus, RefreshCw, Users, XCircle } from "lucide-react";
 import { cn } from "@/lib/cn";
 
-type WorkStatus = "pending" | "in_progress" | "review_needed" | "approved" | "rejected" | "blocked" | "completed";
+type WorkStatus = "pending" | "in_progress" | "review_needed" | "approved" | "rejected" | "blocked" | "completed" | "cancelled";
 
 interface WorkItem {
   id: string;
@@ -83,6 +83,7 @@ const STATUS_STYLE: Record<WorkStatus, { label: string; cls: string }> = {
   rejected: { label: "Làm lại", cls: "bg-danger/15 text-danger" },
   blocked: { label: "Bị kẹt", cls: "bg-danger/15 text-danger" },
   completed: { label: "Hoàn tất", cls: "bg-emerald-500/15 text-emerald-600" },
+  cancelled: { label: "Đã hủy", cls: "bg-raised text-ink-tertiary line-through" },
 };
 
 export function EnterpriseTeamPanel() {
@@ -389,6 +390,27 @@ export function EnterpriseTeamPanel() {
     }
   };
 
+  const handleSteerOrCancel = async (taskId: string, action: "steer" | "cancel", note = "") => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const resp = await fetch("/api/enterprise/team/tasks/steer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ taskId, action, note }),
+      });
+      const data = (await resp.json()) as { team?: TeamState; error?: string };
+      if (!resp.ok) {
+        setErr(data.error || "Không thể cập nhật tác vụ.");
+        return;
+      }
+      if (data.team) setTeam(data.team);
+      setMsg(action === "cancel" ? "Đã hủy tác vụ con." : "Đã điều hướng lại tác vụ.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleResolvePendingApproval = async (approvalId: string, decision: "approved" | "rejected") => {
     setBusy(true);
     try {
@@ -397,10 +419,13 @@ export function EnterpriseTeamPanel() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ approvalId, decision }),
       });
-      if (resp.ok) {
-        setMsg(decision === "approved" ? "Đã phê duyệt yêu cầu." : "Đã từ chối yêu cầu.");
-        await loadTeam();
+      const data = (await resp.json()) as { error?: string };
+      if (!resp.ok) {
+        setErr(data.error || "Không thể xử lý yêu cầu duyệt.");
+        return;
       }
+      setMsg(decision === "approved" ? "Đã phê duyệt yêu cầu." : "Đã từ chối yêu cầu.");
+      await loadTeam();
     } finally {
       setBusy(false);
     }
@@ -556,6 +581,11 @@ export function EnterpriseTeamPanel() {
                             Báo kẹt
                           </button>
                         </>
+                      )}
+                      {t.parentTaskId && (t.status === "pending" || t.status === "in_progress" || t.status === "blocked") && (
+                        <button type="button" disabled={busy} onClick={() => void handleSteerOrCancel(t.id, "cancel", "Hủy từ bảng điều phối")} className="rounded-md bg-raised px-2 py-0.5 font-medium text-ink-secondary hover:text-danger">
+                          Hủy
+                        </button>
                       )}
                       {t.status === "review_needed" && (
                         <>

@@ -303,4 +303,16 @@ describe("Enterprise Phase 3: Team Orchestrator, DAG Engine & Proactive Escalati
     expect(denied.allowed).toBe(false);
     expect(denied.reason).toBe("delegation_link_denied");
   });
+
+  it("supports steering and cancelling child subtasks", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-team-steer-"));
+    dirs.push(dir);
+    const orch = new EnterpriseTeamOrchestrator(dir);
+    const parent = orch.createTask({ title: "Parent", assignedBotId: "bot-lead", zone: "sales" });
+    const child = orch.createTask({ title: "Child", assignedBotId: "bot-a", parentTaskId: parent.id, zone: "sales" });
+    const steered = orch.steerOrCancelTask(child.id, "steer", "Ưu tiên khách VIP", "ceo");
+    expect(steered?.description).toContain("Ưu tiên khách VIP");
+    const cancelled = orch.steerOrCancelTask(child.id, "cancel", "Ngừng triển khai", "ceo");
+    expect(cancelled?.status).toBe("cancelled");
+  });
 });
