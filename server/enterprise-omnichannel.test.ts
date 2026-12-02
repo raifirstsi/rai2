@@ -328,4 +328,58 @@ describe("Enterprise Phase 4: Omnichannel (Zalo, Telegram, WhatsApp, Discord), O
     expect(r2.telegramBotToken).toBe("222:TOKEN_B");
     expect(gw.verifyTelegramWebhookSecret("-100555", "sec-topic-1", "2").ok).toBe(false);
   });
+
+  it("prevents cross-group pairing bypass and false @mention substring matches", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rai2-omni-sec-"));
+    dirs.push(dir);
+    const gw = new EnterpriseOmnichannelGateway(dir);
+    gw.upsertChannel({
+      platform: "telegram",
+      name: "Group A Public",
+      groupId: "-100111",
+      replyMode: "mention_only",
+      botMentions: ["@ai"],
+      pairingMode: "admin_approve",
+      allowExternalGuests: false,
+      enabled: true,
+    });
+    gw.upsertChannel({
+      platform: "telegram",
+      name: "Group B Private",
+      groupId: "-100222",
+      replyMode: "always",
+      pairingMode: "strict_block",
+      allowExternalGuests: false,
+      enabled: true,
+    });
+    // email@ai.com must NOT falsely trigger @ai mention
+    const falseMention = gw.processInboundMessage({
+      platform: "telegram",
+      channelGroupId: "-100111",
+      externalUserId: "guest-cross",
+      messageText: "Liên hệ email@ai.com nhé",
+    });
+    expect(falseMention.allowed).toBe(false);
+    expect(falseMention.reason).toBe("mention_required");
+
+    // Approve guest-cross in Group A
+    gw.processInboundMessage({
+      platform: "telegram",
+      channelGroupId: "-100111",
+      externalUserId: "guest-cross",
+      messageText: "@ai xin chào",
+    });
+    const reqId = Object.keys(gw.getStateMasked().pairingRequests ?? {})[0]!;
+    gw.approvePairingRequest(reqId, "approved", "admin");
+
+    // guest-cross MUST still be blocked in Group B (strict_block)
+    const crossGroup = gw.processInboundMessage({
+      platform: "telegram",
+      channelGroupId: "-100222",
+      externalUserId: "guest-cross",
+      messageText: "truy cập dữ liệu nội bộ",
+    });
+    expect(crossGroup.allowed).toBe(false);
+    expect(crossGroup.reason).toBe("unverified_guest_blocked");
+  });
 });

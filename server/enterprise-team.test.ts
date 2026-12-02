@@ -270,6 +270,7 @@ describe("Enterprise Phase 3: Team Orchestrator, DAG Engine & Proactive Escalati
     const sysBot = orch.upsertBotProfile({ botId: "bot-core", botName: "Core Bot", botMode: "predefined", isSystemBot: true });
     expect(sysBot.isSystemBot).toBe(true);
     expect(() => orch.upsertBotProfile({ botId: "bot-core", botName: "Core Bot", isSystemBot: false })).toThrow("system_bot_readonly");
+    expect(() => orch.upsertBotProfile({ botId: "bot-core", botName: "Hacked", botMode: "open" })).toThrow("system_bot_readonly");
   });
 
   it("auto-unblocks dependent task when prerequisite task is completed", () => {

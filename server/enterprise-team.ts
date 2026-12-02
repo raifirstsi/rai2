@@ -299,7 +299,7 @@ export class EnterpriseTeamOrchestrator {
     const id = input.botId.trim();
     this.state.botProfiles = this.state.botProfiles ?? {};
     const existing = this.state.botProfiles[id];
-    if (existing?.isSystemBot && input.isSystemBot === false) {
+    if (existing?.isSystemBot) {
       throw new Error("system_bot_readonly");
     }
     const profile: EnterpriseBotProfile = {
@@ -338,6 +338,22 @@ export class EnterpriseTeamOrchestrator {
       createdAt: Date.now(),
     };
     this.state.pendingApprovals = this.state.pendingApprovals ?? {};
+    const allApprs = Object.values(this.state.pendingApprovals);
+    const dup = allApprs.find((a) => a.status === "pending" && a.kind === rec.kind && a.title === rec.title);
+    if (dup) return structuredClone(dup);
+    const pendingCount = allApprs.filter((a) => a.status === "pending").length;
+    if (pendingCount >= 100) {
+      throw new Error("pending_approvals_queue_full");
+    }
+    if (allApprs.length > 200) {
+      allApprs
+        .filter((a) => a.status !== "pending")
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .slice(0, allApprs.length - 150)
+        .forEach((a) => {
+          delete this.state.pendingApprovals![a.id];
+        });
+    }
     this.state.pendingApprovals[rec.id] = rec;
     this.state.updatedAt = rec.createdAt;
     this.saveToDisk();
@@ -352,6 +368,7 @@ export class EnterpriseTeamOrchestrator {
     this.state.pendingApprovals = this.state.pendingApprovals ?? {};
     const cur = this.state.pendingApprovals[approvalId];
     if (!cur) return null;
+    if (cur.status !== "pending") return structuredClone(cur);
     const now = Date.now();
     const updated: EnterprisePendingApproval = {
       ...cur,

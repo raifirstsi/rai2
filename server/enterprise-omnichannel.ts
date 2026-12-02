@@ -96,6 +96,7 @@ export interface OmnichannelContactRecord {
   displayName: string;
   role: "internal" | "approved" | "pending" | "blocked";
   lastGroupId?: string;
+  approvedGroupIds?: string[];
   updatedAt: number;
 }
 
@@ -579,6 +580,12 @@ export class EnterpriseOmnichannelGateway {
     req.resolvedBy = actor;
     req.resolvedAt = now;
     const cKey = bindingKey(req.platform, req.externalUserId);
+    const prevContact = (this.state.channelContacts ??= {})[cKey];
+    const prevApprovedGroups = prevContact?.approvedGroupIds ?? [];
+    const nextApprovedGroups =
+      decision === "approved"
+        ? Array.from(new Set([...prevApprovedGroups, req.groupId]))
+        : prevApprovedGroups.filter((g) => g !== req.groupId);
     (this.state.channelContacts ??= {})[cKey] = {
       key: cKey,
       platform: req.platform,
@@ -586,6 +593,7 @@ export class EnterpriseOmnichannelGateway {
       displayName: req.displayName,
       role: decision === "approved" ? "approved" : "blocked",
       lastGroupId: req.groupId,
+      approvedGroupIds: nextApprovedGroups,
       updatedAt: now,
     };
     this.state.updatedAt = now;
@@ -732,8 +740,12 @@ export class EnterpriseOmnichannelGateway {
 
     if (channel.replyMode === "mention_only" && !input.isReplyToBot) {
       const mentions = (channel.botMentions && channel.botMentions.length > 0) ? channel.botMentions : [`@${channel.botName}`];
-      const lowerText = rawText.toLowerCase();
-      const mentioned = mentions.some((m) => m && lowerText.includes(m.toLowerCase()));
+      const mentioned = mentions.some((m) => {
+        const clean = m.trim();
+        if (!clean) return false;
+        const esc = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        return new RegExp(`(?:^|[\\s,:(])${esc}(?:$|[\\s,:)!?.])`, "i").test(rawText);
+      });
       if (!mentioned) {
         return {
           allowed: false,
@@ -784,7 +796,10 @@ export class EnterpriseOmnichannelGateway {
     }
 
     const isGuestMode = !emp;
-    const isApprovedPairingContact = contactRec?.role === "approved";
+    const isApprovedPairingContact =
+      channel.pairingMode === "admin_approve" &&
+      contactRec?.role === "approved" &&
+      (contactRec.approvedGroupIds ? contactRec.approvedGroupIds.includes(channel.groupId) : contactRec.lastGroupId === channel.groupId);
     if (isGuestMode && !channel.allowExternalGuests && !isApprovedPairingContact) {
       if (channel.pairingMode === "admin_approve") {
         const nowTs = Date.now();

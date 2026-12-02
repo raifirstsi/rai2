@@ -1009,6 +1009,16 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
         return json(res, 400, { error: "title and assignedBotId are required" });
       }
       if (!hasZoneAccess(ctx, body.zone)) return json(res, 403, { error: "cross_zone_denied" });
+      const depIds = Array.isArray(body.dependsOnTaskIds) ? body.dependsOnTaskIds : undefined;
+      if (depIds && depIds.length > 0) {
+        const items = orch.getState().workItems;
+        for (const depId of depIds) {
+          const depTask = items[depId];
+          if (depTask && !hasZoneAccess(ctx, depTask.zone)) {
+            return json(res, 403, { error: "cross_zone_denied" });
+          }
+        }
+      }
       const task = orch.createTask(
         {
           title: body.title,
@@ -1019,6 +1029,7 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
           assignedBotName: body.assignedBotName,
           leadBotId: body.leadBotId,
           parentTaskId: body.parentTaskId,
+          dependsOnTaskIds: depIds,
           dueAt: body.dueAt,
         },
         ctx.actor,

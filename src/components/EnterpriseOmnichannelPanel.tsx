@@ -46,6 +46,7 @@ interface OmnichannelState {
   syncEvents: SyncEvent[];
   pairingRequests?: Record<string, { id: string; platform: Platform; groupId: string; externalUserId: string; displayName: string; firstMessage: string; status: string }>;
   channelContacts?: Record<string, { key: string; platform: Platform; externalUserId: string; displayName: string; role: string }>;
+  sessionEpochs?: Record<string, number>;
 }
 
 export function EnterpriseOmnichannelPanel() {
@@ -452,7 +453,7 @@ export function EnterpriseOmnichannelPanel() {
                 <div>
                   <div className="font-semibold text-ink">[{ch.platform.toUpperCase()}] {ch.name} (<code>{ch.groupId}</code>{ch.topicId ? ` · Topic ${ch.topicId}` : ""})</div>
                   <div className="text-[11px] text-ink-tertiary">
-                    Zone: <strong>{ch.scopeZone}</strong> · Mức dữ liệu: <strong>{ch.maxChannelTier}</strong> · Trả lời: <strong>{ch.replyMode === "mention_only" ? "@mention" : "Mọi tin"}</strong> · Pairing: <strong>{ch.pairingMode === "admin_approve" ? "Admin duyệt" : "Chặn khách"}</strong>
+                    Zone: <strong>{ch.scopeZone}</strong> · Mức dữ liệu: <strong>{ch.maxChannelTier}</strong> · Trả lời: <strong>{ch.replyMode === "mention_only" ? "@mention" : "Mọi tin"}</strong> · Pairing: <strong>{ch.pairingMode === "admin_approve" ? "Admin duyệt" : "Chặn khách"}</strong> · Phiên: <strong>#{omni?.sessionEpochs?.[`${ch.platform}:${ch.groupId}${ch.topicId ? ":" + ch.topicId : ""}`] ?? 0}</strong>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
