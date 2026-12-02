@@ -116,7 +116,8 @@ export async function validateSafeExternalUrl(
   if (parsed.username || parsed.password) {
     return { ok: false, reason: "embedded_credentials_forbidden" };
   }
-  const host = parsed.hostname.toLowerCase();
+  const rawHost = parsed.hostname.toLowerCase();
+  const host = rawHost.startsWith("[") && rawHost.endsWith("]") ? rawHost.slice(1, -1) : rawHost;
   if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
     return { ok: false, reason: "ssrf_blocked_hostname" };
   }

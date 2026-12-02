@@ -189,12 +189,13 @@ export function scanPromptInjection(
   if (!rawText) {
     return { flagged: false, blocked: false, mode, matches: [], sanitizedText: rawText };
   }
+  const normalizedForScan = rawText.replace(/[\u200B-\u200D\uFEFF]/g, "");
   const matches: PromptInjectionMatch[] = [];
   if (rawText.includes("\0")) {
     matches.push({ pattern: "null_bytes", sample: "\\0" });
   }
   for (const rule of PROMPT_INJECTION_RULES) {
-    const m = rawText.match(rule.regex);
+    const m = normalizedForScan.match(rule.regex);
     if (m) {
       matches.push({ pattern: rule.pattern, sample: m[0].slice(0, 80) });
     }
@@ -202,6 +203,7 @@ export function scanPromptInjection(
   const flagged = matches.length > 0;
   const blocked = flagged && mode === "block";
   const sanitizedText = rawText
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
     .split("\0").join("").replace(/\\u0000/gi, "")
     .replace(/(<\/?(?:system|assistant|developer|tool_call|instructions?|prompt)>|<\|(?:im_start|im_end|system|endoftext)\|>)/gi, "[TAG_REMOVED]");
   if (flagged && options?.auditActor) {

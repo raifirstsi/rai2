@@ -95,7 +95,14 @@ function consumeApiRateToken(bucketKey: string, capacity = 120, refillPerSec = 2
 }
 
 export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): RouteHandler {
-  return async ({ req, res, path, method, url, auth, json, readBody }) => {
+  return async ({ req, res, path, method, url, auth, json, readBody: rawReadBody }) => {
+    const readBody: typeof rawReadBody = async (r, ...args) => {
+      const parsed = await (rawReadBody as (...a: unknown[]) => Promise<unknown>)(r, ...args);
+      if (parsed && Buffer.byteLength(JSON.stringify(parsed), "utf8") > 1_048_576) {
+        throw new Error("payload_too_large_max_1mb");
+      }
+      return parsed as Awaited<ReturnType<typeof rawReadBody>>;
+    };
     if (path.startsWith("/api/enterprise/") || path.startsWith("/api/webhooks/")) {
       const reqHeaders = req?.headers ?? {};
       const contentLen = Number(reqHeaders["content-length"] ?? 0);
@@ -243,7 +250,20 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
             finalReply = outDlp.sanitizedText;
             resMsg.outboundReply = finalReply;
           }
-        } catch {}
+        } catch (err) {
+          recordExecutionTrace({
+            sessionId: `tg:${sessionChannelId}`,
+            userId: resMsg.senderEmail || fromId,
+            botId,
+            modelProvider: "omnichannel-runtime",
+            reasoningEffort: policy.reasoningEffort ?? "medium",
+            stages: ["Context", "Prompt/Policy", "Think"],
+            tokenCount: 0,
+            durationMs: Date.now() - startedAt,
+            toolsInvoked: [],
+            blockedReason: err instanceof Error ? err.message : "runtime_error",
+          });
+        }
       }
       if (secCheck.telegramBotToken && finalReply) {
         void gw.dispatchTelegramReply(secCheck.telegramBotToken, chatId, finalReply, msgId, topicId);
@@ -333,7 +353,20 @@ export function createEnterpriseStateRoutes(deps?: EnterpriseStateRouteDeps): Ro
             finalReply = outDlp.sanitizedText;
             resMsg.outboundReply = finalReply;
           }
-        } catch {}
+        } catch (err) {
+          recordExecutionTrace({
+            sessionId: `zalo:${sessionChannelId}`,
+            userId: resMsg.senderEmail || fromId,
+            botId,
+            modelProvider: "omnichannel-runtime",
+            reasoningEffort: policy.reasoningEffort ?? "medium",
+            stages: ["Context", "Prompt/Policy", "Think"],
+            tokenCount: 0,
+            durationMs: Date.now() - startedAt,
+            toolsInvoked: [],
+            blockedReason: err instanceof Error ? err.message : "runtime_error",
+          });
+        }
       }
       if (finalReply) {
         void gw.dispatchZaloReply(body.workspaceId || "default", groupId, finalReply);
